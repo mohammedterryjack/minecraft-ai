@@ -22,7 +22,21 @@ export const PLAYER_WINDOW = Object.freeze({
 });
 // carried = everything after the crafting grid: armour, main, hotbar, off-hand
 const FIRST_CARRIED = PLAYER_WINDOW.craftingInput[PLAYER_WINDOW.craftingInput.length - 1] + 1;
-export function carriedSlots(bot) { return bot.inventory.slots.slice(FIRST_CARRIED, PLAYER_WINDOW.size); }
+// fix208: the bot-first contract of the carried-slot readers is enforced at the shared boundary, not deep inside it.
+// Live failures (28 Nov): generated/skill code invoked these helpers with the bot missing or a non-bot first argument
+// (getInventoryCounts() zero-arg; collectBlock-style ("iron_ore",12,[...]) mis-threads). The blind bot.inventory.slots
+// dereference then threw an anonymous "TypeError: Cannot read properties of undefined (reading 'inventory')" from inside
+// the staged eval - uncountable and unattributable; critics recorded "no eating commands" instead of the real fault.
+// Throwing at the boundary names the helper AND the bad first argument, so every mis-threaded call is countable in
+// mindcraft.log and attributable to its call site. Correct calls (real bot, whose inventory always exists while
+// connected - mineflayer API) never see this error.
+export function carriedSlots(bot) {
+    if (!bot?.inventory?.slots) {
+        const described = bot === undefined ? 'undefined' : (bot === null ? 'null' : typeof bot === 'object' ? 'object without inventory.slots' : JSON.stringify(bot));
+        throw new TypeError(`carriedSlots: the bot with its inventory must be the first argument (called with ${described})`);
+    }
+    return bot.inventory.slots.slice(FIRST_CARRIED, PLAYER_WINDOW.size);
+}
 export function findCarried(bot, name) {
     if (typeof name !== 'string' || !name) throw new Error(`findCarried: item name must be a non-empty string, got ${JSON.stringify(name)}`);
     return carriedSlots(bot).find(s => s && s.name === name);
