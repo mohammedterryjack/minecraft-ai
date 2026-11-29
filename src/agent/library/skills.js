@@ -2582,10 +2582,18 @@ export async function goToMob(bot, mobType, { maxProbes = 4, scanMs = 5000 } = {
             target = w && w.position;
         } else if (kind === 'cave') {
             const floor = bot.entity.position.y - 4;
-            const c = bot.findBlock({ matching: (b) => b && b.name === 'air' && b.position.y <= floor, maxDistance: 64 });
+            // fix216: a column is only a cave if its TOP block reports its own position - the
+            // same contract seen() above enforces for entities (e.position &&) and the reason
+            // this suite's mocks write blockAt as blocks[key] ?? null (fix151/fix67/fix100):
+            // World.getBlockAt returns null outside the loaded chunks (prismarine-world
+            // world.js), so an unguarded b.position.y threw "Cannot read properties of null
+            // (reading 'y')" live (mindcraft.log 29 Nov, approach iron_golem died 4/4 with
+            // attempt 4 = 47438ms burned inside these probes) and a target built from such a
+            // column strands the bot over ground it cannot stand in.
+            const c = bot.findBlock({ matching: (b) => b && b.position && b.name === 'air' && b.position.y <= floor, maxDistance: 64 });
             target = c && c.position;
         } else if (kind === 'surface') {
-            const s = bot.findBlock({ matching: (b) => b && b.name === 'air' && b.position.y >= 64, maxDistance: 64 });
+            const s = bot.findBlock({ matching: (b) => b && b.position && b.name === 'air' && b.position.y >= 64, maxDistance: 64 });
             target = s && s.position;
         }
         if (kind !== 'away' && target) {
