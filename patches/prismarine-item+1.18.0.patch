@@ -1,0 +1,46 @@
+diff --git a/node_modules/prismarine-item/index.js b/node_modules/prismarine-item/index.js
+--- a/node_modules/prismarine-item/index.js
++++ b/node_modules/prismarine-item/index.js
+@@ -2,6 +2,33 @@
+ 
+ function loader (registryOrVersion) {
+   const registry = typeof registryOrVersion === 'string' ? require('prismarine-registry')(registryOrVersion) : registryOrVersion
++
++  // minecraft-ai fix220: normalize the wire-decoded data of the minecraft:enchantments item component into
++  // the [{lvl, name}] array that every consumer of Item#enchants expects: mineflayer's digTime concatenates
++  // onto it and prismarine-block's getEnchantmentLevel iterates it on `.name`/`.lvl` (index.js:86). The raw
++  // decoded component data is not that shape, so passing it through made every bot.dig/digTime throw
++  // "TypeError: enchantments is not iterable" while an enchanted item was held in the main hand, and a raw
++  // [{id, level}] array would have matched nothing and silently ignored Efficiency (mineflayer #3589, #3717).
++  // Known wire shapes: array of {id, level} pairs and its {enchantments: [...]} container wrapper
++  // (minecraft-data data/pc/26.1/protocol.json, SlotComponent data switch), and the 1.21.2+ JSON shape
++  // {layers: {<category>: {<namespaced id>: lvl}}}.
++  function normalizeEnchantments (data) {
++    if (data == null) return []
++    let entries = data
++    if (!Array.isArray(entries)) {
++      if (Array.isArray(data.enchantments)) entries = data.enchantments
++      else if (data.layers != null && typeof data.layers === 'object') {
++        entries = Object.values(data.layers).flatMap(layer => Object.entries(layer ?? {}).map(([name, lvl]) => ({ name, lvl })))
++      } else {
++        return []
++      }
++    }
++    return entries.map(ench => ({
++      lvl: ench.lvl ?? ench.level,
++      name: typeof ench.name === 'string' ? ench.name.replace('minecraft:', '') : registry.enchantments[ench.id]?.name || null
++    }))
++  }
++
+   class Item {
+     constructor (type, count, metadata, nbt, stackId, sentByServer) {
+       if (type == null) return
+@@ -259,7 +286,7 @@
+       const useStoredEnchantments = registry.supportFeature('booksUseStoredEnchantments') && this.name === 'enchanted_book'
+ 
+       if (this.componentMap?.has('enchantments')) {
+-        return this.componentMap.get('enchantments').data
++        return normalizeEnchantments(this.componentMap.get('enchantments').data)
+       }
+ 
+       if (typeOfEnchantLevelValue === 'short' && enchantNbtKey === 'ench') {
