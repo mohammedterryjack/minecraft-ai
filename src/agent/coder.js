@@ -529,6 +529,14 @@ export class Coder {
             if (n.type === 'AssignmentExpression' && n.left.type === 'MemberExpression' && n.left.object.type === 'Identifier' && n.left.object.name === 'bot' && !n.left.computed) assigned.add(n.left.property.name);
         }
         const isName = s => !!(reg.itemsByName[s] || reg.blocksByName[s] || reg.entitiesByName?.[s]);
+        // fix219: in these primitives a string literal argument is a name by contract (fix97: "Block names go in
+        // block_types (getNearestBlocks) or the predicate (getNearestBlocksWhere), not in the distance"), and one
+        // that is absent from the registry can never match: at runtime the lookup throws or scans nothing
+        // (mindcraft.log 1 Dec 2026, live pid window: moveToWater threw getNearestBlocks: "flowing_water" is not a
+        // block in the game data - the fluid is 'water' in this version, and the dead id was not typo-like, so the
+        // lev<=2 rule below let it through and every trial died the same way). A name that cannot match is a lint
+        // failure before the runner, like every other API-gate blocker.
+        const NAME_LOOKUP_PRIMITIVES = new Set(['getNearestBlocks', 'getNearestBlocksWhere', 'collectBlock']);
         const allNames = [...new Set([...Object.keys(reg.itemsByName), ...Object.keys(reg.blocksByName), ...Object.keys(reg.entitiesByName || {})])];
         const lev = (a, b) => { if (Math.abs(a.length - b.length) > 2) return 3; let prev = Array.from({ length: b.length + 1 }, (_, j) => j); for (let i = 1; i <= a.length; i++) { const cur = [i]; for (let j = 1; j <= b.length; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)); prev = cur; } return prev[b.length]; };
         const nearMiss = s => allNames.find(x => lev(s, x) <= 2);   // only typo-like strings are flagged; free-form labels pass
@@ -554,6 +562,11 @@ export class Coder {
             if (n.type === 'CallExpression') {
                 if (n.callee.type === 'Identifier' && !declared.has(n.callee.name) && !sandbox.has(n.callee.name) && !(n.callee.name in globalThis))
                     errs.add(`${n.callee.name}() is not defined (not a skill, not declared in the code)`);
+                if (n.callee.type === 'Identifier' && NAME_LOOKUP_PRIMITIVES.has(n.callee.name))
+                    for (const a of n.arguments)
+                        for (const s of (a.type === 'ArrayExpression' ? a.elements : [a]))
+                            if (s && s.type === 'Literal' && typeof s.value === 'string' && !isName(s.value))
+                                errs.add(`'${s.value}' is not a block, item or entity name in this Minecraft version; ${n.callee.name} can never match it (the fluid is 'water' here, not 'flowing_water') - pass a name that exists in bot.registry`);
                 for (const a of n.arguments) if (a.type === 'Literal' && typeof a.value === 'string' && /^[a-z0-9]+(?:_[a-z0-9]+)+$/.test(a.value) && !isName(a.value)) { const nm = nearMiss(a.value);
                     if (nm) errs.add(`'${a.value}' is not an item, block or entity name in this Minecraft version (did you mean '${nm}'?)`); }
             }
