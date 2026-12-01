@@ -146,11 +146,87 @@ export function bestSlotFreeingCraft(registry, recipesOf, counts) {
     return best;
 }
 
+// fix218: what a goal sentence still demands, read from the game-data registry (no name lists).
+// - a discard-verb sentence (discard|drop|toss|throw away|throw out|delete|remove|clear at the
+//   start) demands NO demand: its only "use" for the items it names is disposal (discard:true,
+//   discardItems lists them). Reserving those by an old consumption ceiling froze freeInventorySpace.
+// - otherwise every registry item name the sentence names (exact token runs of 1-4 tokens over
+//   space/-/_// boundaries, singular/es tries, and `any <prefix>` alternative lists like
+//   "or any cooked food" -> cooked_cod) is demanded: count from a "verb N name" prefix (e.g.
+//   "Keep 5 cooked cod", "Collect 6 birch planks"), else null = protect all held.
+//   "Consume remaining kelp items (or any cooked food) from the hotbar" -> kelp + cooked_cod.
+const GOAL_COUNT_VERB = /^(?:mine|collect|gather|craft|smelt|obtain|get|chop|cook|keep|hold|eat|consume|use)\s+([a-z0-9]+)\s+([a-z][a-z_ ]*)/i;
+const NUMBER_WORDS = ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen', 'twenty', 'thirty', 'forty', 'fifty', 'sixty', 'seventy', 'eighty', 'ninety', 'hundred'];
+const DISCARD_VERB = /^(?:discard|drop|toss|throw\s+away|throw\s+out|delete|remove|clear)\b/i;
+
+function parseGoalNumber(w) {
+    if (/^\d+$/.test(w)) return parseInt(w, 10);
+    const i = NUMBER_WORDS.indexOf(w.toLowerCase());
+    return i === -1 ? null : i + 1;
+}
+
+// longest leading run of `tokens` (and its singular/es forms) that is a registry item name, or null
+function registryRun(tokens, registry) {
+    for (let k = Math.min(4, tokens.length); k > 0; k--) {
+        for (let s = 0; s + k <= tokens.length; s++) {
+            const cand = tokens.slice(s, s + k).join('_');
+            for (const form of [cand, cand.endsWith('s') ? cand.slice(0, -1) : null, cand.endsWith('es') ? cand.slice(0, -2) : null]) {
+                if (form && Object.hasOwn(registry.itemsByName, form)) return form;
+            }
+        }
+    }
+    return null;
+}
+
+export function goalDemand(task, registry) {
+    if (!registry || !registry.itemsByName) throw new Error('[fix218] goalDemand: registry required');
+    if (typeof task !== 'string' || task.length === 0) return { demand: {}, discard: false, discardItems: [] };
+    let text = task.trim();
+    const label = text.match(/^([A-Za-z_][A-Za-z0-9_]*):\s+([\s\S]+)$/);
+    if (label) text = label[2];
+    const low = text.toLowerCase();
+    const inReg = n => Object.hasOwn(registry.itemsByName, n) || Object.hasOwn(registry.blocksByName || {}, n);
+    const named = new Set();
+    const tokens = low.split(/[\s/_-]+/).filter(Boolean);
+    // every contiguous token run (1-4 tokens) that names a registry item, plus the singular/es forms
+    for (let len = 1; len <= Math.min(4, tokens.length); len++) {
+        for (let s = 0; s + len <= tokens.length; s++) {
+            const cand = tokens.slice(s, s + len).join('_');
+            for (const form of [cand, cand.endsWith('s') ? cand.slice(0, -1) : null, cand.endsWith('es') ? cand.slice(0, -2) : null]) {
+                if (form && inReg(form)) named.add(form);
+            }
+        }
+    }
+    // `any X` alternative lists: each X token (len >= 5, not itself a name) widens to every name with that prefix
+    const anyList = low.match(/\(([^)]*)\)|\bor\s+any\b([^.]*?)(?:[.,)]|$)/gi) || [];
+    for (const clause of anyList) {
+        for (const t of clause.replace(/[()]/g, ' ').split(/[\s/_-]+/).filter(Boolean)) {
+            if (t.length < 5 || inReg(t) || NUMBER_WORDS.includes(t)) continue;
+            for (const name of Object.keys(registry.itemsByName)) if (name.startsWith(t + '_')) named.add(name);
+        }
+    }
+    if (DISCARD_VERB.test(low)) return { demand: {}, discard: true, discardItems: [...named] };
+    const demand = {};
+    for (const n of named) demand[n] = null;
+    const counted = low.match(GOAL_COUNT_VERB);
+    if (counted) {
+        const count = parseGoalNumber(counted[1]);
+        if (count !== null) {
+            const name = registryRun(counted[2].trim().split(/[\s_]+/).filter(Boolean), registry);
+            if (name) demand[name] = count;
+        }
+    }
+    return { demand, discard: false, discardItems: [] };
+}
+
 // surplus is what consumption evidence says is above the most any skill has been verified to spend.
 // an item with no verified consumption is not surplus (absence is not evidence it can be tossed).
-export function surplusFromConsumption(skills, counts) {
+// fix218: an item a live goal still demands is never surplus — a demand key (count or null) protects
+// the held amount whatever the evidence ceiling says, so kelp cannot be tossed while its chain is pending.
+export function surplusFromConsumption(skills, counts, demand = {}) {
     if (!Array.isArray(skills)) throw new Error('[fix84] surplusFromConsumption: skills array required');
     if (!counts || typeof counts !== 'object') throw new Error('[fix84] surplusFromConsumption: counts required');
+    if (demand === null || typeof demand !== 'object' || Array.isArray(demand)) throw new Error(`[fix218] surplusFromConsumption: demand map required, got ${JSON.stringify(demand)}`);
     const keep = {};
     for (const s of skills) {
         const v = verifiedConsumes(s);
@@ -161,7 +237,8 @@ export function surplusFromConsumption(skills, counts) {
     }
     const out = [];
     for (const [item, held] of Object.entries(counts)) {
-        if (!Number.isInteger(held) || held < 0) throw new Error(`[fix84] held ${item} is not a non-negative integer`);
+        if (!Number.isInteger(held) || held < 0) throw new Error('[fix84] held ' + item + ' is not a non-negative integer');
+        if (Object.hasOwn(demand, item)) continue; // demanded by a live goal -> never surplus
         if (!Object.hasOwn(keep, item)) continue;
         if (held > keep[item]) out.push({ item, count: held - keep[item], keep: keep[item] });
     }
@@ -260,7 +337,11 @@ function countsOf(stacks) {
 // Whole-slot capacity plan. A stack can be emptied only when the rest of that kind still covers its reserve
 // (tossing does not compact other stacks). Zero slot-gain is not a candidate. Ties: fewer items, then registry
 // item id, then slot index.
-export function capacityPlan({ registry, skills, stacks, slotsNeeded, goalItem, goalCount, needItem, prerequisites, toolsNeeded, recipesOf }) {
+// fix218: `demand` (from goalDemand over the live goal chain) overrides the evidence ceilings:
+// protect names the quantity the chain still needs (null = all held); discard names items whose
+// only goal mention is a discard-verb sentence — reserving those made freeInventorySpace reject
+// every slot ("keeping all 14 leaf_litter: 49 reserved") while the pending goal asked to toss them.
+export function capacityPlan({ registry, skills, stacks, slotsNeeded, goalItem, goalCount, needItem, prerequisites, toolsNeeded, recipesOf, demand }) {
     if (!registry || !registry.itemsByName) throw new Error('[fix92] capacityPlan: registry required');
     if (!Number.isInteger(slotsNeeded) || slotsNeeded < 0) throw new Error(`[fix92] capacityPlan: slotsNeeded must be a non-negative integer, got ${JSON.stringify(slotsNeeded)}`);
     if (typeof goalItem !== 'string' || goalItem.length === 0) throw new Error(`[fix92] capacityPlan: goalItem required, got ${JSON.stringify(goalItem)}`);
@@ -302,6 +383,22 @@ export function capacityPlan({ registry, skills, stacks, slotsNeeded, goalItem, 
     }
     if (Object.hasOwn(counts, goalItem)) bumpReserve(keep, goalItem, counts[goalItem], 'goal');
     if (needItem !== goalItem && Object.hasOwn(counts, needItem)) bumpReserve(keep, needItem, counts[needItem], 'goal');
+    // fix218: live-goal demand overrides the evidence ceilings (protect = protect-all/raise floor,
+    // discard = drop the learned reservation entirely for items the goal chain only wants gone)
+    if (demand !== undefined) {
+        if (demand === null || typeof demand !== 'object') throw new Error(`[fix218] capacityPlan: demand must be { protect, discard }, got ${JSON.stringify(demand)}`);
+        for (const name of demand.discard ?? []) {
+            const rec = keep.get(name);
+            if (rec && [...rec.prov].every(p => p === 'learned')) keep.delete(name);
+        }
+        for (const [item, amt] of Object.entries(demand.protect ?? {})) {
+            const held = Object.hasOwn(counts, item) ? counts[item] : 0;
+            if (held < 1) continue;
+            const want = amt === null ? held : Math.max(held, amt);
+            const rec = keep.get(item);
+            if (!rec || want > rec.count) keep.set(item, { count: want, prov: new Set([...(rec ? rec.prov : []), 'goal']) });
+        }
+    }
 
     const byName = new Map();
     for (const s of stacks) {

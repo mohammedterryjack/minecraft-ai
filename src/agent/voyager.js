@@ -17,7 +17,7 @@ import { peekPreconditionUnmet, clearPreconditionUnmet, checkNeed, reachNeedForB
 import { SlotEffects } from './slot_effects.js';   // fix59
 import { obtainPlanner } from './recipe_plan.js';   // fix81
 import { itemSourceBlocks } from '../utils/item_sources.js';
-import { stackableCounts, emptySlotsToFit, roomFor, surplusFromConsumption, inventoryStacks, capacityPlan } from './slot_room.js';   // fix84, fix92
+import { stackableCounts, emptySlotsToFit, roomFor, surplusFromConsumption, inventoryStacks, capacityPlan, goalDemand } from './slot_room.js';   // fix84, fix92, fix218
 // fix14: crash-safe writes (tmp file + rename)
 export function writeAtomic(fp, text) { const tmp = `${fp}.tmp-${process.pid}`; writeFileSync(tmp, text); renameSync(tmp, fp); }
 import * as world from './library/world.js';
@@ -6012,6 +6012,9 @@ Use only c; no other globals.`;
         let goalCount = req.count;
         if (goal.kind === 'item') { goalItem = goal.item; goalCount = goal.count; }
         const planner = this._obtainPlanner(state);
+        // fix218: the live chain's demand (pending/failed goals + this task and its parent) overrides
+        // stale evidence ceilings in the plan's reserves — goalDemand, slot_room.js
+        const chain = this._goalDemandFrom([...(this.progress.failed || []).slice(-10), ...(this.progress.pending || []).slice(-5), req.parent]);
         return capacityPlan({
             registry: bot.registry,
             skills: this.skills,
@@ -6023,6 +6026,7 @@ Use only c; no other globals.`;
             prerequisites: (item, count, inv) => planner.prerequisites(item, count, inv),
             toolsNeeded: item => planner.toolsNeeded(item, {}),
             recipesOf: id => bot.recipesAll(id, null, true),
+            demand: chain,
         });
     }
     // fix92: serve the capacity need before reach, explore, or repair. Toss only when it empties whole slots.
@@ -7024,6 +7028,28 @@ Use only c; no other globals.`;
         }
         return items;
     }
+    // fix218: merge goalDemand over live goal texts. protect=items a live goal still names
+    // (count, or null = protect all held); discard=items whose only goal mention is a discard-verb
+    // sentence. discard wins: a chain that names leaf_litter only to throw it away reserves nothing.
+    // A bot without game data (unit-harness bot {}) has no registry to read the goal sentences
+    // against and no inventory to protect; a live bot always carries both (mineflayer Bot.registry,
+    // Bot.inventory), so the neutral return is only for those harnesses, never a live path.
+    _goalDemandFrom(texts) {
+        const bot = this.agent.bot;
+        if (!bot?.registry || !bot.inventory) return { protect: {}, discard: [] };
+        const protect = {}, discard = [];
+        for (const t of texts) {
+            if (typeof t !== 'string') continue;
+            const g = goalDemand(t, bot.registry);
+            if (g.discard) { for (const it of g.discardItems) if (!discard.includes(it)) discard.push(it); continue; }
+            for (const [item, amt] of Object.entries(g.demand)) {
+                if (amt === null || protect[item] === null) protect[item] = null;
+                else if (protect[item] === undefined || amt > protect[item]) protect[item] = amt;
+            }
+        }
+        for (const it of discard) delete protect[it];
+        return { protect, discard };
+    }
     // fix128: publish the keep-floor used by skills.discard() (see there). Same evidence that
     // gates idle practice ("would consume scarce") and the capacity plan's reserves: the max
     // measured consume of each item across learned skills, raised to the quantity a pending or
@@ -7036,13 +7062,24 @@ Use only c; no other globals.`;
         for (const s of this.skills) {
             for (const [item, amt] of Object.entries(verifiedConsumes(s))) bump(item, amt);
         }
-        for (const task of [...(this.progress.failed || []).slice(-10), ...(this.progress.pending || []).slice(-5)]) {
+        const texts = [...(this.progress.failed || []).slice(-10), ...(this.progress.pending || []).slice(-5)];
+        for (const task of texts) {
             if (this._unreachableGoals?.has(task)) continue;   // fix174: see _getPendingGoalItems
             const goal = smeltGoal(task) || countGoal(task);
             if (goal?.item) bump(goal.item, goal.count ?? 1);
             if (goal?.items) goal.items.forEach((it) => bump(it, 1));
         }
-        if (this.agent?.bot) this.agent.bot.itemKeeps = keeps;
+        if (this.agent?.bot) {
+            // fix218: what the live goal chain names is protected (count, or all held when count-less);
+            // what it names only to discard keeps nothing — the leaf_litter@49 freeze was a
+            // discard-goal chain reserving the items its own goal told the bot to throw away.
+            const chain = this._goalDemandFrom(texts);
+            const needCounts = Object.values(chain.protect).some(a => a === null);
+            const counts = needCounts ? stackableCounts(this.agent.bot) : {};
+            for (const [item, amt] of Object.entries(chain.protect)) bump(item, amt === null ? (counts[item] ?? 0) : amt);
+            for (const item of chain.discard) keeps.delete(item);
+            this.agent.bot.itemKeeps = keeps;
+        }
         return keeps;
     }
     // fix42: check if a practice skill should be skipped (postcondition already met or would consume scarce inputs)
@@ -7100,7 +7137,10 @@ Use only c; no other globals.`;
     //        Returns { toss: [item names], deposit: [], uncertain: [], surplus: [{ item, count, keep }] }.
     _computeTossAndDepositLists() {
         const counts = stackableCounts(this.agent.bot);
-        const surplus = surplusFromConsumption(this.skills, counts);
+        // fix218: what a live goal chain still names is never surplus (goalDemand, slot_room.js)
+        const texts = [...(this.progress.failed || []).slice(-10), ...(this.progress.pending || []).slice(-5)];
+        const chain = this._goalDemandFrom(texts);
+        const surplus = surplusFromConsumption(this.skills, counts, chain.protect);
         const text = surplus.map(s => `${s.item}(${s.count} above ${s.keep})`).join(', ');
         console.log(`[toss] learned surplus from verified consumption: ${surplus.length} item(s)${surplus.length ? `: ${text}` : ''}`);
         return { toss: surplus.map(s => s.item), deposit: [], uncertain: [], surplus };
