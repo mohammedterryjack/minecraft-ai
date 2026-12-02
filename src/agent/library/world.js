@@ -1552,9 +1552,21 @@ function reachedSections(ctx, idx) {
     const built = idx.columns.get(stoodKey);
     if (!stood || !built) throw missingStanding(ctx);
     const column = stood.column;
+    if (!Number.isInteger(column.minY) || !Array.isArray(column.sections)) {
+        throw new Error(`nearby blocks: chunk ${ctx.stoodX},${ctx.stoodZ} has no minY or sections.`);
+    }
     const si = (Math.floor(ctx.eye.y) - column.minY) >> 4;
-    if (!Number.isInteger(column.minY) || si < 0 || si >= column.sections.length || !built.sections[si]) {
-        throw new Error(`nearby blocks: the eye at y ${ctx.eye.y} is outside the indexed sections of chunk ${ctx.stoodX},${ctx.stoodZ}.`);
+    // fix222: an eye outside the indexed section range (below the floor / above the ceiling) is not a data fault.
+    // The world has no blocks there: block state exists only for y in [min_y, min_y+height)
+    // (https://minecraft.wiki/w/World_height). stateAt already answers out-of-range y with null and
+    // neighborSection with hidden; treating an out-of-world eye as a fatal fault killed the process 20+ times
+    // on 2 Dec (identical decimals -66.61363200604248 across two processes prove the y is not live physics -
+    // a desynced position, void fall or respawn/teleport artifact - and there was nothing to perceive either way).
+    // An out-of-world eye answers empty so the step keeps working; a missing section INSIDE the world stays a
+    // loud fault: a missing section is not an empty block list (fix112).
+    if (si < 0 || si >= column.sections.length) return [];
+    if (!built.sections[si]) {
+        throw new Error(`nearby blocks: chunk ${ctx.stoodX},${ctx.stoodZ} section ${si} (y ${column.minY + si * SECTION_HEIGHT}) is not loaded. A missing section is not an empty block list.`);
     }
     const originX = ctx.stoodX * CHUNK_WIDTH;
     const originY = column.minY + si * SECTION_HEIGHT;
