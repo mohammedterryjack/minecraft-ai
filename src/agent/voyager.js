@@ -4831,8 +4831,10 @@ Use only c; no other globals.`;
         // ADAM-style: record inventory delta for needs/produces learning
         if (ok) this.npGraph.recordDelta(r.name, runBefore.inventory, after.inventory, goalItems);   // fix70: this run only
         // fix81: what the failed run lacked (not for a misroute: the wrong skill's needs are not the goal's)
+        // fix221: !cut removed. Live 2 Dec: the harvest-tool failures ran cut off (stuck/died) and this gate
+        //        made _failureNeeds dead on exactly that shape, so every cut-off dig re-attempted with no tool.
         let needs = null;
-        if (!ok && !libFault && !cut && !misrouted) {
+        if (!ok && !libFault && !misrouted) {
             await this._judgeItems(after, this._goalSourceItems(task), true);
             needs = await this._withChosenSearches(after, () => this._failureNeeds(task, reported, failTrace, after));
         }
@@ -9434,7 +9436,10 @@ ${lastCode ? `--- your previous code ---\n${lastCode}\n` : ''}${feedback ? `--- 
         this._saveProgress();
 
         // fix81: the last failed run's structured needs (reported marker, violated contract, game data) chain first
-        if (!anyCut) {
+        // fix221: the !anyCut gate removed. A cut-off run is exactly the run that names its missing tool, and the
+        //        marker was also never cleared under the gate (fix85 last-write-wins: it belongs to the run that
+        //        wrote it; leaking it would blame the next task). Chaining still wins over the decompose below.
+        {
             const bot = this.agent.bot, reported = peekPreconditionUnmet(bot);
             clearPreconditionUnmet(bot);
             const seen = this.observe();

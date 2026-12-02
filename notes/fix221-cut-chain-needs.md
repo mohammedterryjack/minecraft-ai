@@ -40,7 +40,6 @@ tool-craft subgoal + retry anchor instead of re-writing dig code that dies the s
   candidates; chain-first was already the design for the non-cut path — fix81 comment).
 
 ## Implementation status (2 Dec run): APPLIED + VERIFIED IN CODE
-
 Both gates are confirmed removed in src/agent/voyager.js: the `_replay` needs gate now
 reads `if (!ok && !libFault && !misrouted)` (comment `fix221: !cut removed`), and the
 task-step `!anyCut` wrapper is gone (`fix221: the !anyCut wrapper removed`). Remaining
