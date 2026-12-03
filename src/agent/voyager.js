@@ -6055,9 +6055,22 @@ Use only c; no other globals.`;
         }
         if (n.reason === 'approach') return { task: `approach ${n.item}`, need: n, edge: null };   // fix141
         if (n.reason === 'slot') return this._slotAction(task, n, below, state);
-        const learned = this._subgoalToObtainItem(n.item, n.count, state.inventory, new Set());
-        if (learned !== null) return { task: learned, need: n, edge: null };
-        return { task: this._obtainPlanner(state).prerequisites(n.item, n.count, state.inventory).task, need: n, edge: n.item };
+        // fix232: the subgoal is the canonical goal for the need ("<Verb> <count> <item>", from the game-data plan, which
+        //        already weighs learned evidence: route knowledge and observed edge success). A learned producer's own
+        //        historical task text used to win here ("Collect 3 birch_planks", a generated skill's task, with its own
+        //        count and verb) so the queue held a goal no route could serve (live 3 Dec 17:4x GMT: "Craft 1
+        //        wooden_pickaxe" -> "Collect 3 birch_planks" -> "reach birch_log"). The routed replay still picks the
+        //        learned skill for the canonical goal. Only when the game data has no acyclic way does the learned
+        //        producer's task stand in for it.
+        try {
+            return { task: this._obtainPlanner(state).prerequisites(n.item, n.count, state.inventory).task, need: n, edge: n.item };
+        } catch (err) {
+            if (!err || err.noAcyclicWay !== true) throw err;
+            const learned = this._subgoalToObtainItem(n.item, n.count, state.inventory, new Set());
+            if (learned === null) throw err;
+            console.log(`[fix232] ${n.item}: the game data gives no acyclic way; the learned producer task "${learned}" stands in`);
+            return { task: learned, need: n, edge: null };
+        }
     }
     _buildCapacityPlan(req, state, slotsNeeded) {
         const bot = this.agent.bot;
