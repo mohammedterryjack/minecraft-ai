@@ -83,3 +83,10 @@ test('harness planner: eyes of ender chain to pearls and blaze rods', () => {
     assert.ok(labels(r).includes('kill:ender_pearl'));
     assert.ok(labels(r).includes('kill:blaze_rod'));
 });
+
+test('harness planner: planks blocks in sight (a village house) are not a planks source', () => {
+    const r = mk(['oak_planks', 'birch_planks', 'spruce_log', 'crafting_table']).plan({ item: 'crafting_table', count: 1 }, {});
+    assert.ok(r.ok);
+    assert.ok(!r.steps.some(s => s.action === 'collect' && /_planks$|crafting_table/.test(s.block)));
+    assert.equal(r.steps[0].block, 'spruce_log');
+});
