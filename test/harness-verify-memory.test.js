@@ -91,3 +91,17 @@ test('harness interruptible: a primitive that ignores the interrupt is abandoned
     bot.interrupt_code = false;
     assert.deepEqual(await interruptible(bot, async () => ({ detail: 'ok' }), { poll: 20 }), { detail: 'ok' });
 });
+
+test('harness gear: better armour and a shield are worn; worse armour is not', async () => {
+    const { gearToEquip } = await import('../src/harness/harness.js');
+    const slots = new Array(46).fill(null);
+    slots[20] = { name: 'iron_chestplate' }; slots[21] = { name: 'shield' };
+    const bot = { inventory: { slots } };
+    assert.equal(gearToEquip(bot), 'iron_chestplate');
+    slots[6] = { name: 'iron_chestplate' }; slots[20] = { name: 'leather_chestplate' };
+    assert.equal(gearToEquip(bot), 'shield');
+    slots[45] = { name: 'shield' };
+    assert.equal(gearToEquip(bot), null);
+    slots[22] = { name: 'diamond_helmet' };
+    assert.equal(gearToEquip(bot), 'diamond_helmet');
+});

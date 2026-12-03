@@ -4,7 +4,7 @@ import * as skills from '../agent/library/skills.js';
 import * as world from '../agent/library/world.js';
 import pf from 'mineflayer-pathfinder';
 
-export const TIMEOUT_MIN = { collect: 4, craft: 1.5, smelt: 4, find: 4, kill: 2.5, eat: 0.5, shelter: 9, retreat: 1, tossJunk: 1.5, relocate: 5 };
+export const TIMEOUT_MIN = { collect: 4, craft: 1.5, smelt: 4, find: 4, kill: 2.5, eat: 0.5, shelter: 9, retreat: 1, tossJunk: 1.5, relocate: 5, equip: 0.5 };
 
 // Ores live underground: a "find" for them digs down toward their band instead of walking the surface.
 const ORE_Y = { coal_ore: 40, iron_ore: 16, deepslate_iron_ore: 0, copper_ore: 40, gold_ore: -10, deepslate_gold_ore: -16, redstone_ore: -40, deepslate_redstone_ore: -50, diamond_ore: -54, deepslate_diamond_ore: -54, lapis_ore: 0, deepslate_lapis_ore: -20, deepslate_coal_ore: 0 };
@@ -142,6 +142,11 @@ async function walkAway(bot, dist) {
     return skills.goToGoal(bot, new pf.goals.GoalNearXZ(x, z, 3));
 }
 
+export async function actEquip(bot, step) {
+    const ok = await skills.equip(bot, step.item);
+    return { detail: `equip(${step.item}) -> ${ok}` };
+}
+
 export async function actRelocate(bot, step, mem) {
     const from = bot.entity.position.clone();
     for (let i = 0; i < 3 && bot.entity.position.distanceTo(from) < (step.dist || 120); i++) {
@@ -168,4 +173,4 @@ export async function pickupUseful(bot, want = null) {
     return got;
 }
 
-export const ACTIONS = { find: actFind, collect: actCollect, craft: actCraft, smelt: actSmelt, kill: actKill, eat: actEat, shelter: actShelter, retreat: actRetreat, tossJunk: actTossJunk, relocate: actRelocate };
+export const ACTIONS = { find: actFind, collect: actCollect, craft: actCraft, smelt: actSmelt, kill: actKill, eat: actEat, shelter: actShelter, retreat: actRetreat, tossJunk: actTossJunk, relocate: actRelocate, equip: actEquip };

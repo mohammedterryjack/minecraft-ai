@@ -44,3 +44,10 @@ test('harness special predicates read memory, not text', () => {
     assert.ok(!SPECIAL_DONE.kill_ender_dragon({}, mem));
     assert.ok(SPECIAL_DONE.activate_end_portal({ dim: 'the_end' }, { data: {} }));
 });
+
+test('harness ladder: materials stay done once reached (coal spent as fuel); tools must be held', () => {
+    const done = new Set(['coal:8', 'iron_pickaxe:1']);
+    const st = { inv: { coal: 3 }, stationNear: () => false, everDone: k => done.has(k), specialDone: () => false };
+    assert.ok(ladderDone(LADDER.find(e => e.item === 'coal'), st));
+    assert.ok(!ladderDone(LADDER.find(e => e.item === 'iron_pickaxe'), st));
+});
