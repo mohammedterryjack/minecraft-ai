@@ -41,3 +41,10 @@ RESUME: cd ~/MinecraftBot/mc-helper; deploy = PR via cursor-github, pull in ~/Mi
 - Seen live 22:50-22:55: toss/pickup loop (toss 8 dirt / 5 diorite at feet, re-collected; stats tossJunk:dirt 18:1), find:deepslate_coal_ore a=5295 from the 22:35 loop, "collect 1 stick from cherry_leaves" (minecraft-data lists leaves->stick at chance 1).
 - Fixes: batch toss to >=6 free + walk 10 blocks away + pickupUseful (junk stays on floor); toss verified after walk-away; evidence cap a+b<=40 (applied on load too); leaves loot corrected, <10% drops never sources; food: rotten_flesh last resort, relocate 120 blocks when no food plan at food<=6 (every 3 min); milestone log line with GMT clock + time since this boot/first boot.
 - Deploy step: reset inflated entries with ~/MinecraftBot/backups/reset-loop-stats.py (backs up memory.json) while icefox is booted out.
+
+## 2026-12-03 23:30 GMT — live-test round 1 results
+- #217 (61590b5e) deployed 23:04 with loop-stat reset (backup memory.json.bak-*). Toss loop gone (batch toss + walk away).
+- Milestones (GMT): coal:8 23:06:40, torch:8 23:06:57, iron_pickaxe 23:15:48, iron_sword 23:15:51; shield + bucket done; now on iron armour (chestplate, smelting 8 ingots 23:29).
+- Two process kills 23:07, 23:13: "Code execution refused stop after 10 seconds" (collectBlock ignoring a mode interrupt). Fixed in #218 (b7920ad2, suite 1668/0): interruptible() stops path/dig/controls and abandons after 4 s grace. Also: no ingot->nugget->ingot cycles; minecraft-data silk/no-silk dropChance renormalised (coal_ore 0.5 -> 1, was mining 16 ores for 8 coal); gravel flint 10%; collect targets the planned block; first-boot clock from earliest milestone.
+- #218 deployed 23:24; 5 min clean (no kill, iron collected 6, smelting).
+- Open: shelterNow returns false at night (interrupted by unstuck/self_defense); self_preservation/self_defense interrupts many steps underground.
