@@ -37,3 +37,15 @@ Fixes: fix232 (#198) canonical planner subgoal; fix233 (#199) findBlock for reac
 20+ min first-step re-lint that froze the bot after the 18:17 deploy (so fix232/233 could not act until 18:41).
 Secondary, measured above: code-model lint failures (37/50), stale persisted subgoal chains from pre-fix plans
 (iron_golem, iron_pickaxe for "Mine 10 stone"), food goals (18/52 since 16:05).
+
+## After the 18:41 deploy (fix234 live)
+- First step 75 s ("[api-lint] linted 0 learned skill(s)"), was 20+ min. Bot steps again.
+- 18:42-18:56: two steps were whole code-model repairs (pickupNearbyItems 432 s, harvestCrop 409 s). Single
+  code-model calls took 412 s and 405 s (median over the day 10 s, p90 47 s; 892 calls = 5.5 h of the 10.2 h).
+  The code model and Hermes share http://192.168.1.148:8090/v1; Hermes has been idle for 1 h, so the slowdown is
+  on the model server side, not visible from the iMac.
+- 18:56: first goal is still the persisted pre-fix queue: "Construct a temporary vertical enclosure..." (LLM
+  decomposition of "Mine vertically upward..."), then approach pig / Kill 1 pig, approach iron_golem /
+  Kill 2 iron_golem / Craft 1 iron_pickaxe / Mine 10 stone (11 entries in progress.subgoals). These plans were made
+  by the code fixed in fix229/fix232 and are re-run as `retry` entries; `_staleSubgoal` never re-derives a prereq
+  chain from the current planner, so they outlive the fixes.
