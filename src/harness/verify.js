@@ -12,7 +12,7 @@ export function invDiff(before, after) {
 // DIED, PRIMITIVE_ERROR, NO_EFFECT.
 export function classify(output) {
     const o = String(output || '');
-    if (/inventory is full|no room|not enough space|free up/i.test(o)) return 'INVENTORY_FULL';
+    if (/inventory is full|no free slot|no room|not enough space|free up/i.test(o)) return 'INVENTORY_FULL';
     if (/no .* (nearby|found|within)|could not find|not found|none (nearby|found)|is either not an item/i.test(o)) return 'NO_TARGET';
     if (/path|unreachable|cannot reach|can't reach|no path|stuck/i.test(o)) return 'PATH_FAIL';
     if (/need a .*pickaxe|can(no|')t harvest|harvest .*tool|requires one of/i.test(o)) return 'TOOL_TIER';

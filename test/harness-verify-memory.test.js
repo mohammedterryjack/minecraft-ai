@@ -61,3 +61,10 @@ test('harness curriculum: ladder order, tier satisfaction, stations', () => {
     assert.ok(LADDER.some(e => e.special === 'kill_ender_dragon'));
     assert.equal(stepLabel({ action: 'collect', item: 'cobblestone', block: 'stone', count: 3 }), 'collect 3 cobblestone from stone');
 });
+
+test('harness junk policy: tools, fuel, food and ore are kept; the largest other stack is tossed', async () => {
+    const { junkToToss } = await import('../src/harness/harness.js');
+    assert.deepEqual(junkToToss({ stone_pickaxe: 1, coal: 5, dirt: 40, wheat_seeds: 12, raw_iron: 3 }), { item: 'dirt', count: 40 });
+    assert.deepEqual(junkToToss({ cobblestone: 100, oak_log: 9 }), { item: 'cobblestone', count: 36 });
+    assert.equal(junkToToss({ iron_pickaxe: 1, bread: 3 }), null);
+});

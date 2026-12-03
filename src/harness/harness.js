@@ -24,7 +24,7 @@ const BAD_FOOD = new Set(['rotten_flesh', 'spider_eye', 'poisonous_potato', 'puf
 const JUNK = new Set(['dirt', 'gravel', 'andesite', 'diorite', 'granite', 'tuff', 'cobbled_deepslate', 'rotten_flesh', 'wheat_seeds', 'netherrack', 'sand', 'red_sand', 'dandelion', 'poppy', 'short_grass', 'kelp', 'calcite', 'dripstone_block', 'pointed_dripstone', 'flint', 'sandstone', 'mud', 'clay_ball']);
 const FOOD_ANIMALS = ['cow', 'pig', 'sheep', 'chicken', 'rabbit', 'mooshroom'];
 const FOOD_OF = { cow: 'beef', pig: 'porkchop', sheep: 'mutton', chicken: 'chicken', rabbit: 'rabbit', mooshroom: 'beef' };
-const FOOD_GOALS = ['cooked_beef', 'cooked_porkchop', 'cooked_mutton', 'cooked_chicken', 'beef', 'porkchop', 'mutton', 'chicken', 'bread', 'cooked_cod', 'cooked_salmon'];
+const FOOD_GOALS = ['sweet_berries', 'apple', 'carrot', 'potato', 'baked_potato', 'beetroot', 'melon_slice', 'dried_kelp', 'cooked_beef', 'cooked_porkchop', 'cooked_mutton', 'cooked_chicken', 'beef', 'porkchop', 'mutton', 'chicken', 'bread', 'cooked_cod', 'cooked_salmon'];
 const REMEMBER = /(_log|_ore|crafting_table|furnace|chest|_bed|obsidian|lava|water|sand|gravel|clay)$/;
 const HOSTILE = /^(zombie|husk|drowned|skeleton|stray|spider|cave_spider|creeper|witch|pillager|vindicator|slime|phantom|enderman_angry|bogged|breeze)$/;
 
@@ -60,6 +60,7 @@ export class Harness {
             const v = this.mem.data[k];
             if (!v || typeof v !== 'object' || Array.isArray(v)) this.mem.data[k] = {};
         }
+        this._seedTimingFromLegacy(`./bots/${agent.name}/skills/progress.json`);
         setBotApiDurationStore(this.mem.data.botApiDurations);
         setCallDurationStore(this.mem.data.callDurations);
         setMovementStore(this.mem.data.movement);
@@ -70,6 +71,26 @@ export class Harness {
         }
         if (!globalThis.__logRotate) { const t = setInterval(() => rotateLog('./logs/mindcraft.log', 25e6, 3), 60e3); t.unref(); globalThis.__logRotate = t; }
         console.log(`[harness] boot: brain=harness, memory ${this.dir}, ladder ${LADDER.length} entries, code generation off`);
+    }
+
+    // Movement / API timing bounds are calibration of this machine and server, not learned behaviour: a fresh store made
+    // every walk over 0.7 s a "stall" (live 22:06, navigation stalled 738 ms > 674 ms learned). Seed from legacy once.
+    _seedTimingFromLegacy(file) {
+        try {
+            if (!fs.existsSync(file)) return;
+            const legacy = JSON.parse(fs.readFileSync(file, 'utf8'));
+            let seeded = 0;
+            for (const k of ['movement', 'botApiDurations', 'callDurations']) {
+                const src = legacy[k]; const dst = this.mem.data[k];
+                if (!src || typeof src !== 'object') continue;
+                for (const [kind, v] of Object.entries(src)) {
+                    const cur = dst[kind];
+                    const n = cur && typeof cur.n === 'number' ? cur.n : 0;
+                    if (!cur || (typeof v === 'object' && v && typeof v.n === 'number' && v.n > n && n < 1000)) { dst[kind] = JSON.parse(JSON.stringify(v)); seeded++; }
+                }
+            }
+            if (seeded) console.log(`[harness] seeded ${seeded} timing/movement bound(s) from legacy progress`);
+        } catch (e) { console.log(`[harness] legacy timing seed skipped: ${e.message}`); }
     }
 
     get enabled() { return this.mem.data.enabled !== false; }
@@ -168,10 +189,9 @@ export class Harness {
                 return { step: { action: 'shelter', target: 'night' }, why: `night (time ${state.time})` };
             }
         }
-        if (state.emptySlots <= 1) {
-            const junk = Object.entries(state.inv).filter(([k]) => JUNK.has(k)).sort((a, b) => b[1] - a[1])[0];
-            if (junk) return { step: { action: 'tossJunk', item: junk[0], count: junk[1], target: junk[0] }, why: 'inventory full' };
-            if ((state.inv.cobblestone || 0) > 64) return { step: { action: 'tossJunk', item: 'cobblestone', count: state.inv.cobblestone - 64, target: 'cobblestone' }, why: 'inventory full' };
+        if (state.emptySlots <= 2) {
+            const junk = junkToToss(state.inv);
+            if (junk) return { step: { action: 'tossJunk', item: junk.item, count: junk.count, target: junk.item }, why: `inventory nearly full (${state.emptySlots} free)` };
         }
         return null;
     }
@@ -302,9 +322,27 @@ export class Harness {
     }
 
     _status(goal, plan, action, verdict, note) {
-        this.status = { t: new Date().toISOString(), goal: goal ? goal.key : null, plan: (plan || []).map(stepLabel).slice(0, 12), action, verdict: verdict || this.status.verdict, note: String(note || '').slice(0, 200) };
+        const bot = this.agent.bot;
+        let inv = null;
+        try { inv = world.getInventoryCounts(bot); } catch (e) { inv = null; }
+        this.status = { t: new Date().toISOString(), food: bot && bot.food, health: bot && bot.health, pos: bot && bot.entity ? fmtPos(bot.entity.position) : null, inv, goal: goal ? goal.key : null, plan: (plan || []).map(stepLabel).slice(0, 12), action, verdict: verdict || this.status.verdict, note: String(note || '').slice(0, 200) };
         try { fs.writeFileSync(path.join(this.dir, 'status.json'), JSON.stringify(this.status)); } catch (e) { /* status is for the overlay only */ }
     }
+}
+
+// Keep what the tech tree, survival or the dragon route can use; everything else is tossable, largest stack first.
+const KEEP = /(_pickaxe|_axe|_sword|_shovel|shield|_helmet|_chestplate|_leggings|_boots|bucket|_log$|_planks$|^stick$|^cobblestone$|^coal$|charcoal|_ingot$|^raw_|diamond|torch|crafting_table|furnace|flint_and_steel|obsidian|ender_|blaze_|bread|beef|porkchop|mutton|chicken|^cod$|salmon|apple|carrot|potato|berries|melon_slice|kelp|_bed$|^string$|leather|^iron_nugget$|redstone|lapis|emerald|gold|^flint$|^bow$|^arrow$|^water_bucket$|^lava_bucket$)/;
+export function junkToToss(inv) {
+    let best = null;
+    for (const [item, count] of Object.entries(inv)) {
+        if (!count) continue;
+        if (KEEP.test(item)) {
+            if (item === 'cobblestone' && count > 64) { const c = count - 64; if (!best || c > best.count) best = { item, count: c }; }
+            continue;
+        }
+        if (!best || count > best.count) best = { item, count };
+    }
+    return best;
 }
 
 export function stepTarget(step) { return step.action === 'collect' ? step.block : (step.entity || step.item || step.target); }
