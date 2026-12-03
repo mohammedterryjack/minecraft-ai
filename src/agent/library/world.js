@@ -272,6 +272,25 @@ export function getNearestBlocksWhere(bot, predicate, distance, count) {
 }
 
 
+export function getLoadedRadius(bot) {
+    /**
+     * fix233: how far the loaded world reaches: the distance from the bot to the centre of its farthest loaded chunk
+     * column (the server's view distance around the bot). A search radius for "anywhere the bot can know about".
+     * @param {Bot} bot - The bot.
+     * @returns {number} - The radius in blocks (whole blocks).
+     * @example
+     * let block = world.getNearestBlock(bot, 'oak_log', world.getLoadedRadius(bot));
+     **/
+    const p = bot.entity.position;
+    let r = 0;
+    for (const c of bot.world.getColumns()) {
+        const cx = Number(c.chunkX) * 16 + 8, cz = Number(c.chunkZ) * 16 + 8;
+        r = Math.max(r, Math.hypot(cx - p.x, cz - p.z));
+    }
+    if (!(r > 0)) throw new Error('getLoadedRadius: no loaded chunk columns around the bot');
+    return Math.floor(r);
+}
+
 export function getNearestBlock(bot, block_type, distance=16) {
      /**
      * Get the nearest block of the given type.
