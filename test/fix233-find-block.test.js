@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { markPreconditionUnmet, peekPreconditionUnmet } from '../src/agent/precondition.js';
+import { getLoadedRadius } from '../src/agent/library/world.js';
 
 let Voyager;
 test.before(async () => {
@@ -25,8 +26,8 @@ function harness({ blockAfterLegs, travelOk = true }) {
     const travelTo = async (b, x, y, z) => { calls.travel.push([x, z]); legs++; if (travelOk) bot.entity.position = vec(x, y, z); return travelOk; };
     const getNearbyBlockTypes = () => (bot.entity.position.y === 70 ? ['oak_log', 'dirt'] : ['stone']);
     const src = Voyager.SEEDED_PRIMITIVES.find(p => p.name === 'findBlock').code;
-    const fn = new Function('log', 'getNearestBlock', 'goToPosition', 'travelTo', 'getNearbyBlockTypes', '__mcPreconditionUnmet__', `${src}\nreturn findBlock;`)(
-        () => {}, getNearestBlock, goToPosition, travelTo, getNearbyBlockTypes, markPreconditionUnmet);
+    const fn = new Function('log', 'getLoadedRadius', 'getNearestBlock', 'goToPosition', 'travelTo', 'getNearbyBlockTypes', '__mcPreconditionUnmet__', `${src}\nreturn findBlock;`)(
+        () => {}, getLoadedRadius, getNearestBlock, goToPosition, travelTo, getNearbyBlockTypes, markPreconditionUnmet);
     return { bot, fn, calls };
 }
 
@@ -63,4 +64,8 @@ test('fix233: "reach <block>" routes to findBlock', () => {
     const r = v._structuredReplay('reach oak_log');
     assert.equal(r.name, 'findBlock');
     assert.equal(r.call, 'await findBlock(bot, "oak_log");');
+});
+
+test('fix233: getLoadedRadius throws with no loaded columns', () => {
+    assert.throws(() => getLoadedRadius({ entity: { position: vec(0, 0, 0) }, world: { getColumns: () => [] } }), /no loaded chunk columns/);
 });

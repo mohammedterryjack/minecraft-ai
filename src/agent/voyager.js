@@ -10336,20 +10336,10 @@ Voyager.SEEDED_PRIMITIVES = [
         code: `async function findBlock(bot, blockName) {
     if (!blockName || typeof blockName !== 'string') throw new Error('findBlock: blockName must be a block name string, got ' + JSON.stringify(blockName));
     if (!Object.hasOwn(bot.registry.blocksByName, blockName)) throw new Error('findBlock: ' + blockName + ' is not a block in the game data');
-    const loadedRadius = () => {
-        const p = bot.entity.position;
-        let r = 0;
-        for (const c of bot.world.getColumns()) {
-            const cx = Number(c.chunkX) * 16 + 8, cz = Number(c.chunkZ) * 16 + 8;
-            r = Math.max(r, Math.hypot(cx - p.x, cz - p.z));
-        }
-        if (!(r > 0)) throw new Error('findBlock: no loaded chunk columns around the bot');
-        return Math.floor(r);
-    };
     const DIRS = [[1, 0], [0, 1], [-1, 0], [0, -1]];
     for (let leg = 0; ; leg++) {
         if (bot.interrupt_code) return false;
-        const radius = loadedRadius();
+        const radius = getLoadedRadius(bot);
         const block = getNearestBlock(bot, blockName, radius);
         if (block) {
             log(bot, 'findBlock: ' + blockName + ' at ' + block.position + ' (' + block.position.distanceTo(bot.entity.position).toFixed(0) + ' blocks; loaded radius ' + radius + ')');
