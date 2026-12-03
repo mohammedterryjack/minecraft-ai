@@ -417,6 +417,23 @@ function approachGoal(task) {
     return { count: 1, item, items: [item], verb: 'approach' };
 }
 
+// fix246: "explore <biome>" - a goal that needs another biome (an ocean, a desert) is a LOCATION goal like reach/approach,
+//         but its target is a biome: verified by the biome the bot stands in (observe().biome). Typed goals are the fixed,
+//         parameterised primitives the queue holds (craft/mine/smelt items, reach a block, approach a mob, explore a biome,
+//         ensure a placed block, toss); fix241 rejects model free text, so "Travel to the nearest ocean biome" needs this kind.
+function exploreGoal(task) {
+    task = goalSentence(task);
+    const m = task.match(/^explore\s+([a-z_]+)$/i);
+    if (!m) return null;
+    if (!VERSION) throw new Error('[fix246] LOUD FAIL: exploreGoal called but VERSION is null - bot version must be set before parsing goals');
+    const item = m[1].toLowerCase();
+    if (!Object.hasOwn(minecraftData(VERSION).biomesByName, item)) return null;
+    return { count: 1, item, items: [item], verb: 'explore' };
+}
+
+// fix246: the typed goal grammar, one string for every prompt and rejection that names it
+export const GOAL_GRAMMAR = '"<verb> N <item>" (verbs: mine, collect, craft, obtain, kill, toss, ...), "Smelt N <raw> into N <out>", "reach <block>", "approach <mob>", "explore <biome>", "ensure <block>", or the bare name of a known skill';
+
 // fix230: goal verbs (countGoal / smeltGoal / growGoal / the Kill route) name the planner's routes (recipe_plan.js step
 // verbs): mining, chopping and gathering are collecting from a block; get and kill obtain from a mob or other source.
 // A verb outside the goal grammar is its own route (it matches nothing else).
@@ -4477,6 +4494,8 @@ Use only c; no other globals.`;
         // fix233: a reach goal is the Finding primitive (search the loaded world, explore outward)
         const rch = reachGoal(task);
         if (rch && has('findBlock')) return { name: 'findBlock', call: `await findBlock(bot, ${JSON.stringify(rch.item)});` };
+        const xpl = exploreGoal(task);   // fix246: an explore goal is the exploreBiome primitive
+        if (xpl && has('exploreBiome')) return { name: 'exploreBiome', call: `await exploreBiome(bot, ${JSON.stringify(xpl.item)});` };
         const harv = task.match(/^harvest\s+(\d+)\s+([a-z_]+)/i);
         if (harv && has('harvestCrop')) return { name: 'harvestCrop', call: `await harvestCrop(bot, ${JSON.stringify(harv[2].toLowerCase())}, ${harv[1]});`, check: 'output' };
         // fix113: a mine goal names either an ore BLOCK ("Mine 10 iron_ore") or the product it drops
@@ -4830,6 +4849,7 @@ Use only c; no other globals.`;
         else if (g.kind === 'ensure') { ok = this._ensureHolds(g, after); console.log(`[psn] fix55 ensure goal ${g.item}: placed nearby -> ${ok}`); }
         else if (g.kind === 'reach') { ok = this._reachHolds(g, after); console.log(`[psn] fix83 reach goal ${g.item}: observed nearby -> ${ok}`); }
         else if (g.kind === 'approach') { ok = this._approachHolds(g, after); console.log(`[psn] fix141 approach goal ${g.item}: observed nearby -> ${ok}`); }
+        else if (g.kind === 'explore') { ok = this._exploreHolds(g, after); console.log(`[psn] fix246 explore goal ${g.item}: standing in biome ${after.biome} -> ${ok}`); }
         else if (g.kind === 'skill') {
             // a different skill run on a skill goal cannot show that the named skill succeeded
             if (r.name !== g.skill.name) { ok = false; console.log(`[psn] LOUD: skill goal "${task}" was run by ${r.name}, not ${g.skill.name}; NOT satisfied`); }
@@ -5100,11 +5120,13 @@ Use only c; no other globals.`;
         if (reach) return { kind: 'reach', ...reach };
         const approach = approachGoal(t);   // fix141
         if (approach) return { kind: 'approach', ...approach };
+        const explore = exploreGoal(t);   // fix246
+        if (explore) return { kind: 'explore', ...explore };
         const count = countGoal(t);
         if (count) return { kind: 'item', ...count };
         if (!isBareIdentifier(t)) return { kind: 'open' };
         const e = this.skills.find(s => s.name === t);
-        if (!e) return { kind: 'invalid', why: `"${t}" is neither an item goal ("<verb> N <item>", "Smelt N <raw> into N <out>", "ensure <block>", "reach <block>") nor the name of a known skill` };
+        if (!e) return { kind: 'invalid', why: `"${t}" is neither an item goal ("<verb> N <item>", "Smelt N <raw> into N <out>", "ensure <block>", "reach <block>") nor the name of a known skill; typed goals are ${GOAL_GRAMMAR}` };
         // fix70: a demoted skill with a repair candidate is still a valid goal: the candidate's trial runs are the learner's only way
         // back for it (a promotion clears demoted). fix55 (#48) made every demoted skill goal invalid, so _gateTrial's dedicated
         // trial of the eatCookedMutton candidate was refused ("not replaying ... skill eatCookedMutton is demoted") every 5 min
@@ -5144,6 +5166,12 @@ Use only c; no other globals.`;
         if (goal.verb !== 'approach') throw new Error(`[fix141] _approachHolds called for a non-approach goal (${goal.verb})`);
         if (!Array.isArray(state.nearby_entities)) throw new Error('[fix141] state.nearby_entities (array) required for approach goals');
         return state.nearby_entities.includes(goal.item);
+    }
+    // fix246: an "explore" goal holds when the bot stands in that biome (observe().biome)
+    _exploreHolds(goal, state) {
+        if (goal.verb !== 'explore') throw new Error(`[fix246] _exploreHolds called for a non-explore goal (${goal.verb})`);
+        if (typeof state.biome !== 'string') throw new Error('[fix246] state.biome (string) required for explore goals');
+        return state.biome === goal.item;
     }
     // fix86: a run that made a block appear in nearby_blocks is evidence that skill can bring that block into range
     _noteBroughtNear(entry, before, after) {
@@ -5450,6 +5478,7 @@ Use only c; no other globals.`;
         if (goal.kind === 'ensure') return `placed ${goal.item}`;
         if (goal.kind === 'reach') return `reach ${goal.item}`;   // fix83
         if (goal.kind === 'approach') return `approach ${goal.item}`;   // fix141
+        if (goal.kind === 'explore') return `explore ${goal.item}`;   // fix246
         if (goal.kind === 'skill') return `skill ${goal.skill.name}`;   // fix84
         return goal.item;
     }
@@ -5737,6 +5766,8 @@ Use only c; no other globals.`;
         if (goal.kind === 'reach') return null;
         // fix141: same for mobs: nothing in the game data says where a mob pack is; the approach route probes habitats
         if (goal.kind === 'approach') return null;
+        // fix246: nor where a biome is: an explore goal is the exploreBiome primitive's search
+        if (goal.kind === 'explore') return null;
         // smelt goals ("Smelt N <raw> into N <out>") are furnace work the crafting recipes do not describe.
         // fix90: a skill/open goal (and a smelt goal) can still lack an item of a kind. Item goals keep the recipe plan below.
         if (goal.kind !== 'item' || Object.hasOwn(goal, 'input')) {
@@ -5885,7 +5916,7 @@ Use only c; no other globals.`;
             this._recordGoalOutcome(task, false, `prerequisite still missing: ${desc}`);
             return true;
         }
-        const keyed = goal.kind === 'item' || goal.kind === 'ensure' || goal.kind === 'reach' || goal.kind === 'approach' || goal.kind === 'skill';
+        const keyed = goal.kind === 'item' || goal.kind === 'ensure' || goal.kind === 'reach' || goal.kind === 'approach' || goal.kind === 'explore' || goal.kind === 'skill';
         const below = keyed ? [...chain, this._goalKey(goal)] : chain;
         const subs = [];
         for (const n of resolved) {
@@ -6395,6 +6426,12 @@ Use only c; no other globals.`;
         if (goal.kind === 'approach') {
             if (this._approachHolds(goal, state)) return { satisfied: true, reason: `${goal.item} is nearby (observed entities)` };
             return { satisfied: false, reason: `${goal.item} not observed nearby (need to find it)`, goal };
+        }
+
+        // fix246: "explore <biome>" holds when the bot stands in the biome
+        if (goal.kind === 'explore') {
+            if (this._exploreHolds(goal, state)) return { satisfied: true, reason: `standing in ${goal.item} (observed biome)` };
+            return { satisfied: false, reason: `in biome ${state.biome}, not ${goal.item} (need to find it)`, goal };
         }
 
         const inv = state.inventory;
@@ -7523,6 +7560,7 @@ Use only c; no other globals.`;
         
         const system = `You break a Minecraft bot's failing goal into smaller steps (Voyager/PSN-style task decomposition).
 Return 2-4 concrete, verifiable subgoals, in order, that together achieve the goal; each must be doable in a few minutes by ONE small reusable skill. Phrase each subgoal generally: never put absolute coordinates, current positions, or current counts in a subgoal - those belong in the skill's arguments when it runs; a subgoal pinned to this exact spot is not a reusable skill. Every subgoal must change the world (move, gather, craft, build, attack) - never a wait, scan, check, verify or confirm step, and never "use the X skill" (naming a skill to reuse is a replay, not a subgoal). Use the failure reason and the state. Do not repeat the goal itself.
+Each subgoal must be a typed goal: ${GOAL_GRAMMAR}. Free text is rejected: nothing can verify it.
 Reply ONLY with JSON: {"subgoals": ["...", "..."]}`;
         // fix39: enriched known_skills with descriptions for primitives and space-freeing skills
         const skillLines = this.skills.length === 0 ? '[]' : (await this.retrieveSkills(`${task}\n${String(reason)}`, settings.skill_topk)).map(s => `${signatureOf(s.code, s.name)}: ${s.description}`).join('\n');
@@ -8009,7 +8047,7 @@ Reply ONLY with JSON: {"subgoals": ["...", "..."]}`;
         if (g.kind !== 'open') return { task: text, why: null };
         VERSION = this.agent.bot.version;
         const parsed = parseVerboseGoal(text);
-        const grammar = 'propose a typed goal: "<verb> N <item>", "Smelt N <raw> into N <out>", "reach <block>", "approach <mob>", "ensure <block>", or a skill name';
+        const grammar = `propose a typed goal: ${GOAL_GRAMMAR}`;
         if (!parsed || typeof parsed.item !== 'string' || !Number.isInteger(parsed.count) || parsed.count < 1) return { task: null, why: `free text names no item; ${grammar}` };
         const state = this.observe();
         let pre;
@@ -8075,7 +8113,7 @@ Rules:
 - Do not propose a task listed under failed_in_this_state. It already failed for the reason given and the state has not changed.
 - The mobs fact lists every mob within sensor range right now. A task targeting a mob type absent from that list cannot be verified: propose mob tasks only for mobs in the list.
 - The bot must survive: dying loses its inventory. Nothing keeps it alive automatically (no eating, fleeing, fighting or sheltering reflexes), so survival is your job too: read time, health, food, threats and inventory space in the state and decide.
-- A task is either an item goal ("<verb> N <item>", "Smelt N <raw> into N <out>", "ensure <block>"), the bare name of a known skill that takes no arguments besides bot (it is verified by that skill's learned postcondition), or a short free-text task.
+- A task is a typed goal: ${GOAL_GRAMMAR}. A skill named as a task takes no arguments besides bot and is verified by its learned postcondition. Free text is rejected: nothing can verify it.
 - Every task must change the world (move, gather, craft, build, attack). Never propose a task that only waits, watches, scans, checks, verifies or confirms: a change-free task produces no state change, so nothing can verify it and the stall detector always kills it. To compose skills, name the skill directly or write it inside a larger action task — never "use the X skill" as a task.
 - Inventory-bounded verbs: tossing, dropping or discarding removes items you already hold, so the count can never exceed state.inventory — "Toss 50 cobblestone" with 43 held is impossible. To free inventory space, name a count at most equal to the held count of one item.
 Reply ONLY with JSON: {"reasoning": "ONE short sentence", "task": "...", "context": "short hint how to do it"}`;
@@ -9578,7 +9616,8 @@ ${lastCode ? `--- your previous code ---\n${lastCode}\n` : ''}${feedback ? `--- 
             const gained = goal ? gainedFor(goal, before, after) : 0;
             const reachG = this._resolveGoal(task);   // fix83: a reach goal is verified by observation, never by the critic alone
             const reached = reachG.kind === 'reach' ? this._reachHolds(reachG, after)
-                : reachG.kind === 'approach' ? this._approachHolds(reachG, after) : null;   // fix141: same for approach (mob observed nearby)
+                : reachG.kind === 'approach' ? this._approachHolds(reachG, after)   // fix141: same for approach (mob observed nearby)
+                : reachG.kind === 'explore' ? this._exploreHolds(reachG, after) : null;   // fix246: and for explore (biome stood in)
             const verdict = cut ? { success: false, critique: `the attempt was ${cut}; it did not finish`, reasoning: 'cut off (critic skipped)' }   // fix23: a cut-off run is already a failure
                 : reached === true ? { success: true, critique: '', reasoning: `${reachG.item} observed nearby` }
                 : reached === false ? await this._groundFalse(task, before, after, output, `${reachG.item} was not observed nearby (fix162: observation decides reach goals)`)
@@ -10549,6 +10588,31 @@ Voyager.SEEDED_PRIMITIVES = [
             log(bot, 'findBlock: could not travel on to search for ' + blockName);
             return false;
         }
+    }
+}`,
+        deps: [],
+    },
+    // fix246: Exploring (Plan4MC's Finding, for a biome target). "explore <biome>" is verified by the biome the bot stands in;
+    //         the search is the same expanding square findBlock walks, one loaded radius per leg, so new chunks load each leg.
+    {
+        name: 'exploreBiome',
+        description: 'Explore to a biome: walk outward in an expanding square, one loaded radius per leg, until the bot stands in the named biome. Returns true once it does.',
+        task: 'explore to a biome',
+        code: `async function exploreBiome(bot, biomeName) {
+    if (!biomeName || typeof biomeName !== 'string') throw new Error('exploreBiome: biomeName must be a biome name string, got ' + JSON.stringify(biomeName));
+    if (!Object.hasOwn(bot.registry.biomesByName, biomeName)) throw new Error('exploreBiome: ' + biomeName + ' is not a biome in the game data');
+    const DIRS = [[1, 0], [0, 1], [-1, 0], [0, -1]];
+    for (let leg = 0; ; leg++) {
+        if (bot.interrupt_code) return false;
+        const here = getBiomeName(bot);
+        if (here === biomeName) { log(bot, 'exploreBiome: standing in ' + biomeName); return true; }
+        const radius = getLoadedRadius(bot);
+        const [dx, dz] = DIRS[leg % DIRS.length];
+        const length = radius * (Math.floor(leg / 2) + 1);
+        const p = bot.entity.position;
+        log(bot, 'exploreBiome: in ' + here + ', not ' + biomeName + '; exploring ' + length + ' blocks ' + ['east', 'south', 'west', 'north'][leg % DIRS.length]);
+        const moved = await travelTo(bot, Math.round(p.x + dx * length), Math.round(p.y), Math.round(p.z + dz * length));
+        if (!moved) { log(bot, 'exploreBiome: could not travel on to search for ' + biomeName); return false; }
     }
 }`,
         deps: [],

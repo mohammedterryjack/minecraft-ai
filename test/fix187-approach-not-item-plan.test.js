@@ -21,7 +21,7 @@ function fixture() {
     v._curSub = null;
     v.skills = [];
     v.retrieveSkills = async () => [];
-    v._askLocal = async () => JSON.stringify({ subgoals: ['Travel to the nearest ocean biome', 'Walk along the nearest shoreline'] });
+    v._askLocal = async () => JSON.stringify({ subgoals: ['explore ocean', 'reach sand'] })   // fix246: typed subgoals (fix241 rejects free text);
     v._inferMeta = () => ({});
     v._stateText = () => 'state';
     v._deathHotspots = () => '';

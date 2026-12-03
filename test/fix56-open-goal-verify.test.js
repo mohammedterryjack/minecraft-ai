@@ -120,8 +120,10 @@ describe('fix56 open goals are never routed by lexical overlap', () => {
         v.agent = { bot: { currentWindow: null, version: '1.21.4', food: 20, health: 20, game: { maxHealth: 20, maxFood: 20 } } };
         v.vitals = new VitalsModel({ regen: {}, runs: {}, foodSamples: { drop: { n: 0, sum: 0 }, rise: { n: 0, sum: 0 } } });
         v.observe = () => ({ inventory: {}, equipment: eq });
-        v._subgoalTask = () => null;
-        v._takePlan = async () => ({ task: 'Explore for iron ore deposit', reasoning: 'r' });
+        // fix246: the curriculum no longer emits open text (fix241 maps or rejects it); an open goal reaches _step from a queue
+        //         entry written before fix241, which is still routed by the embedding match, never by lexical overlap
+        v._subgoalTask = () => ({ task: 'Explore for iron ore deposit', reasoning: 'PSN subgoal', context: '' });
+        v._takePlan = async () => { throw new Error('the queued open goal is taken before any proposal'); };
         let lexical = 0, embed = 0, replayed = 0;
         v._lexicalReplay = () => { lexical++; return { name: 'ensureFurnaceInRange', call: 'x' }; };
         v._embedReplay = async () => { embed++; return null; };
