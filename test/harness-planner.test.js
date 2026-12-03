@@ -99,3 +99,28 @@ test('harness gamedata: rare loot drops (leaves -> stick) are not sources; grave
     assert.ok(gd.sourceBlocks('flint').includes('gravel'));
     assert.ok(gd.sourceBlocks('coal').includes('coal_ore'));
 });
+
+test('harness planner: never unpacks the target to repack it (ingot -> nuggets -> ingot)', async () => {
+    const { makeGameData } = await import('../src/harness/gamedata.js');
+    const { Planner } = await import('../src/harness/planner.js');
+    const { createRequire } = await import('node:module');
+    const gd = makeGameData(createRequire(import.meta.url)('minecraft-data')('26.1'));
+    const w = new Set(['iron_ore', 'crafting_table', 'furnace', 'stone']);
+    const p = new Planner({ gd, present: b => w.has(b), known: () => false, entityNear: () => false, stationNear: s => w.has(s), edgeCost: () => 1, banned: () => false });
+    const r = p.plan({ item: 'iron_pickaxe', count: 1 }, { iron_ingot: 1, raw_iron: 1, stone_pickaxe: 1, coal: 8, stick: 2 });
+    assert.ok(r.ok, r.reason);
+    assert.ok(!r.steps.some(s => s.item === 'iron_nugget'), r.steps.map(s => s.action + ' ' + s.item).join(' > '));
+    // held nuggets are still packed
+    const r2 = p.plan({ item: 'iron_ingot', count: 1 }, { iron_nugget: 9 });
+    assert.ok(r2.ok && r2.steps.length === 1 && r2.steps[0].action === 'craft');
+});
+
+test('harness gamedata: ore drops are certain without silk touch; flint from gravel is 10%', async () => {
+    const { makeGameData } = await import('../src/harness/gamedata.js');
+    const { createRequire } = await import('node:module');
+    const gd = makeGameData(createRequire(import.meta.url)('minecraft-data')('26.1'));
+    assert.equal(gd.dropChance('coal', 'deepslate_coal_ore'), 1);
+    assert.equal(gd.dropChance('raw_iron', 'iron_ore'), 1);
+    assert.equal(gd.dropChance('cobblestone', 'stone'), 1);
+    assert.equal(gd.dropChance('flint', 'gravel'), 0.1);
+});
