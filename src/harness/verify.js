@@ -35,6 +35,9 @@ export function verify(step, before, after, run) {
         case 'tossJunk':
             // Verified after the walk-away: the tossed items must still be gone (not re-collected).
             ok = (step.items || [{ item: step.item }]).every(i => gain(i.item) < 0); break;
+        case 'equip':
+            // Verified by the slot, not the text: the item is no longer in gearToEquip's list (worn).
+            ok = !!(after.gearNext !== undefined && after.gearNext !== step.item); break;
         case 'relocate':
             ok = !!(before.pos && after.pos && before.pos.distanceTo(after.pos) >= (step.dist || 100) / 3); gained = ok ? 1 : 0; break;
         case 'shelter':

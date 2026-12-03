@@ -91,3 +91,36 @@ test('harness interruptible: a primitive that ignores the interrupt is abandoned
     bot.interrupt_code = false;
     assert.deepEqual(await interruptible(bot, async () => ({ detail: 'ok' }), { poll: 20 }), { detail: 'ok' });
 });
+
+test('harness gear: better armour and a shield are worn; worse armour is not', async () => {
+    const { gearToEquip } = await import('../src/harness/harness.js');
+    const slots = new Array(46).fill(null);
+    slots[20] = { name: 'iron_chestplate' }; slots[21] = { name: 'shield' };
+    const bot = { inventory: { slots } };
+    assert.equal(gearToEquip(bot), 'iron_chestplate');
+    slots[6] = { name: 'iron_chestplate' }; slots[20] = { name: 'leather_chestplate' };
+    assert.equal(gearToEquip(bot), 'shield');
+    slots[45] = { name: 'shield' };
+    assert.equal(gearToEquip(bot), null);
+    slots[22] = { name: 'diamond_helmet' };
+    assert.equal(gearToEquip(bot), 'diamond_helmet');
+});
+
+test('harness collect: no harvest tool held fails fast as TOOL_TIER (never enters collectBlock tool search)', async () => {
+    const { actCollect } = await import('../src/harness/actions.js');
+    const { classify } = await import('../src/harness/verify.js');
+    const { makeGameData } = await import('../src/harness/gamedata.js');
+    const { createRequire } = await import('node:module');
+    const gd = makeGameData(createRequire(import.meta.url)('minecraft-data')('26.1'));
+    const bot = { inventory: { items: () => [{ name: 'wooden_pickaxe', count: 1 }] } };
+    const r = await actCollect(bot, { action: 'collect', block: 'iron_ore', item: 'raw_iron', count: 2 }, gd);
+    assert.match(r.detail, /TOOL_TIER/);
+    assert.equal(classify(r.detail), 'TOOL_TIER');
+});
+
+test('harness bounded: a hung move is cut at the bound and the pathfinder stopped', async () => {
+    const { bounded } = await import('../src/harness/actions.js');
+    let stopped = false;
+    const r = await bounded({ pathfinder: { stop: () => { stopped = true; } } }, new Promise(() => {}), 50);
+    assert.equal(r, 'timeout'); assert.ok(stopped);
+});

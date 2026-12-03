@@ -38,7 +38,9 @@ export function entryKey(e) { return e.special ? `special:${e.special}` : `${e.i
 export function ladderDone(entry, state) {
     if (entry.special) return !!(state.specialDone && state.specialDone(entry.special));
     // Consumables (obsidian, rods, pearls, eyes) are used up by the next step: once reached they stay done.
-    if (entry.consumable && state.everDone && state.everDone(entryKey(entry))) return true;
+    // Materials (count > 1: coal, torches, obsidian, rods...) are spent by later steps (coal as smelting fuel, live
+    // 23:30: coal:8 came back as a goal after smelting). Once reached they stay done; tools/armour must be held.
+    if ((entry.consumable || entry.count > 1) && state.everDone && state.everDone(entryKey(entry))) return true;
     if ((state.inv[entry.item] || 0) >= entry.count) return true;
     if (entry.station && state.stationNear(entry.item)) return true;
     // A held better tool satisfies a lower tier (stone_pickaxe satisfies wooden_pickaxe).

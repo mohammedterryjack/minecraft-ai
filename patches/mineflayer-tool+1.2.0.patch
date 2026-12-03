@@ -1,0 +1,16 @@
+diff --git a/node_modules/mineflayer-tool/lib/Inventory.js b/node_modules/mineflayer-tool/lib/Inventory.js
+--- a/node_modules/mineflayer-tool/lib/Inventory.js
++++ b/node_modules/mineflayer-tool/lib/Inventory.js
+@@ -71,6 +71,12 @@
+                 throw err;
+             }
+         }
++        // mindcraft harness: no chest (or none had a tool) is a failure. Returning normally made equipForBlock call
++        // itself again forever in microtasks, blocking the main thread until the watchdog SIGKILL (live 23:37 GMT).
++        const err = (0, Tool_1.error)('NoChest', 'There are no chests with available tools in them!');
++        if ((cb != null) && typeof cb === 'function')
++            cb(err);
++        throw err;
+     });
+ }
+ exports.retrieveTools = retrieveTools;

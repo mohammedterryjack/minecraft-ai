@@ -185,6 +185,7 @@ export class Harness {
             // planner asked for, else find says TRUE while the planner still lacks it (live 22:35: find deepslate_coal_ore loop).
             sees: (kind, target) => kind === 'entity' ? ents.has(target) : (/_log$/.test(target) ? withinFamily(target, 48) : within(target, 48)),
         };
+        st.gearNext = (() => { try { return gearToEquip(bot); } catch (e) { return null; } })();
         st.specialDone = (name) => !!(SPECIAL_DONE[name] && SPECIAL_DONE[name](st, mem));
         st.everDone = (key) => !!(mem.data.done && mem.data.done[key]);
         return st;
@@ -226,6 +227,10 @@ export class Harness {
                 }
             }
         }
+        // Wear what we made: better armour into its slot, a shield into the off-hand (live 23:33: chestplate crafted,
+        // carried, never worn; the bot died to a zombie minutes later).
+        const gear = gearToEquip(bot);
+        if (gear && !this._banned('equip', gear)) return { step: { action: 'equip', item: gear, target: gear }, why: `wear ${gear}` };
         if (state.dim === 'overworld' && NIGHT(state.time) && state.pos.y > 55) {
             const night = Math.floor(bot.time.age / 24000);
             if (this.shelteredNight !== night && (state.inv.cobblestone || 0) + (state.inv.dirt || 0) >= 0) {
@@ -320,7 +325,7 @@ export class Harness {
         const after = await this.snapshot();
         const v = verify(step, state, after, { died: this.died, interrupted: run.interrupted, timedout: run.timedout, output: `${detail}\n${run.message || ''}` });
         const target = stepTarget(step);
-        const learnable = !['shelter', 'retreat', 'relocate'].includes(step.action);
+        const learnable = !['shelter', 'retreat', 'relocate', 'equip'].includes(step.action);
         if (learnable) this.mem.record(step.action, target, v.verdict, secs);
         const out = String(run.message || '').replace(/\s+/g, ' ').slice(-240);
         console.log(`[harness] VERIFY ${label}: ${v.verdict}${v.failure ? ' ' + v.failure : ''}${run.interrupted && run.interruptedBy ? ' by ' + String(run.interruptedBy.by || run.interruptedBy.kind || run.interruptedBy) : ''} gained ${v.gained} in ${secs.toFixed(1)}s; p=${this.mem.successRate(step.action, target).toFixed(2)}; ${detail}`);
@@ -428,6 +433,24 @@ export class Harness {
 
 // Keep what the tech tree, survival or the dragon route can use; everything else is tossable, largest stack first.
 const KEEP = /(_pickaxe|_axe|_sword|_shovel|shield|_helmet|_chestplate|_leggings|_boots|bucket|_log$|_planks$|^stick$|^cobblestone$|^coal$|charcoal|_ingot$|^raw_|diamond|torch|crafting_table|furnace|flint_and_steel|obsidian|ender_|blaze_|bread|beef|porkchop|mutton|chicken|^cod$|salmon|apple|carrot|potato|berries|melon_slice|kelp|_bed$|^string$|leather|^iron_nugget$|redstone|lapis|emerald|gold|^flint$|^bow$|^arrow$|^water_bucket$|^lava_bucket$)/;
+// ---- gear ----
+const ARMOUR_SLOT = { helmet: 5, chestplate: 6, leggings: 7, boots: 8 };
+const ARMOUR_TIER = ['leather', 'golden', 'chainmail', 'copper', 'iron', 'diamond', 'netherite'];
+const armourRank = (n) => { const m = /^([a-z]+)_(helmet|chestplate|leggings|boots)$/.exec(n || ''); return m ? ARMOUR_TIER.indexOf(m[1]) : -1; };
+// The carried item to equip now (better armour than worn, or a shield with an empty off-hand), else null.
+export function gearToEquip(bot) {
+    const slots = (bot.inventory && bot.inventory.slots) || [];
+    const carried = slots.filter((it, i) => it && i >= 9 && i < 45);
+    for (const [part, si] of Object.entries(ARMOUR_SLOT)) {
+        const worn = slots[si];
+        let best = null;
+        for (const it of carried) if (it.name.endsWith('_' + part) && armourRank(it.name) > armourRank(worn && worn.name) && (!best || armourRank(it.name) > armourRank(best))) best = it.name;
+        if (best) return best;
+    }
+    if (!slots[45] && carried.some(it => it.name === 'shield')) return 'shield';
+    return null;
+}
+
 const TOSS_TARGET_FREE = 6;
 // Junk stacks to toss, biggest first, enough to free `slots` slots (a stack of <= 64 is one slot).
 export function junkBatch(inv, slots) {
@@ -463,6 +486,7 @@ export function stepLabel(step) {
         case 'find': return `find ${step.target}`;
         case 'eat': return `eat ${step.item}`;
         case 'tossJunk': return step.items && step.items.length > 1 ? `toss ${step.items.map(i => `${i.count} ${i.item}`).join(', ')}` : `toss ${step.count} ${step.item}`;
+        case 'equip': return `equip ${step.item}`;
         case 'relocate': return `relocate ${step.dist} blocks (${step.target})`;
         default: return `${step.action} ${step.target || ''}`.trim();
     }
