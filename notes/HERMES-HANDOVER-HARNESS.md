@@ -3,6 +3,12 @@
 Owner: Mo. Built by Minecraft Server bot 3-4 Dec 2026; Hermes maintains from 4 Dec ~07:00 GMT.
 Do NOT touch the Minecraft server (launchd com.mo.minecraftserver). Ask Mo before config changes beyond the rollback below.
 
+## Status at handover (3 Dec 23:50 GMT)
+- Deployed main b7920ad2 (#218). Pending PR from branch harness-fix219 (materials stay done, auto-wear armour/shield, no-harvest-tool fail-fast, mineflayer-tool no-chest patch, bounded helper moves, notes); full suite running; merge + deploy by the usual method once green.
+- Milestones reached live (GMT): crafting table 22:00, wooden/stone pickaxe 22:01, furnace 22:01, coal x8 23:06, torches 23:07, iron pickaxe 23:15, iron sword 23:15, bucket 23:26, iron chestplate 23:33. Next: iron leggings/helmet/boots, diamond pickaxe/sword, obsidian, nether.
+- vs legacy: legacy goalStats 3,299 success / 11,655 fail (22%) over weeks, never past iron tools. Harness 23:04-23:30: 42 TRUE / 5 FALSE / 14 UNKNOWN step verdicts, and reached iron armour in ~1.5 h.
+- Process kills seen and fixed: refused-stop (#218 interruptible), watchdog SIGKILL in mineflayer-tool retrieveTools (harness-fix219 patch). If a new `[exit] LOUD` appears, read the 30 lines before it and watchdog_kill.json.
+
 ## What it is
 - `settings.js` `"brain": "harness"` (deployed tree `~/MinecraftBot/mindcraft`). No LLM code generation (allow_insecure_coding forced off).
 - Loop (src/harness/harness.js), one step at a time (min 1.5 s):
@@ -41,6 +47,13 @@ Back to harness: same with legacy -> harness. Legacy learned data archive: ~/Min
 PR on mohammedterryjack/minecraft-ai -> full `npm test` green (node at ~/MinecraftBot/node20/bin; ~8 min) -> squash merge -> in ~/MinecraftBot/mindcraft: `git stash push -- bots/icefox2000 && git pull --ff-only origin main && git stash pop` -> bootout/bootstrap com.mo.icefox -> watch 5-10 min.
 Overlay (not launchd): restart only if running/streaming: `cd ~/MinecraftBot/mindcraft && nohup node overlay/server.js > /tmp/overlay-harness.log 2>&1 &` (port 3100).
 Sim tests that cover the whole ladder: `node --test test/harness-*.test.js` (~5 s).
+
+## Where to change what
+- Ladder order/targets: src/harness/curriculum.js (LADDER). Survival thresholds: harness.js survivalStep. Junk keep-list: KEEP in harness.js.
+- Planner costs/sources: planner.js, gamedata.js (LOOT_FIX corrects minecraft-data loot errors: leaves, gravel).
+- Step timeouts: TIMEOUT_MIN in actions.js. Endgame: specials.js (+ SPECIALS timeouts in harness.js).
+- Library patches: patches/*.patch (patch-package on npm install). mc-helper/node_modules is a symlink to mindcraft/node_modules.
+- Add a sim test in test/harness-sim.test.js for any live bug before fixing (the sim runs the real harness loop).
 
 ## Known weak spots
 - Night shelter: shelterNow often returns false or is interrupted by mode:unstuck / self_defense; verdict is now honest (FALSE), but nights underground/at the surface are still risky.
