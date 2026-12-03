@@ -184,7 +184,11 @@ export class ActionManager {
 
     getBotOutputSummary() {
         const { bot } = this.agent;
-        if (bot.interrupt_code && !this.timedout) return '';
+        // fix247: an interrupted run keeps its output. It was returned as '' when interrupt_code was set, so every stalled or
+        //         mode-interrupted run reached the learner, the critic and the repair prompt as "output: (none)" - the skill's own
+        //         log lines (where it walked, what it dug, why it stopped) were dropped exactly for the runs that failed (live
+        //         3 Dec 20:41/20:45 GMT: collectLogs stalled twice in collectBlock with no trace of which step hung). Whether
+        //         the run was cut is reported separately (res.interrupted / interruptedBy).
         let output = bot.output;
         // fix96: the whole output (it was cut to its first and last 250 chars when longer than 500); this is the execution
         //        output every attempt's feedback and critic read
