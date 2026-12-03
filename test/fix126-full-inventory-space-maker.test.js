@@ -6,10 +6,13 @@
  * take site failed the step, urgent-need re-queued the same plan, and every step repeated
  * the pair. The advice named the fix but nothing acted on it. A taken subgoal rejected for
  * physical capacity now queues the space-maker ahead of it and puts the subgoal back behind.
+ * fix245: the space-maker is the goal's structured slot need (fix92 tossClutter with a capacity plan sized to the goal),
+ * not the free-text "Free up inventory space" (live 3 Dec: 18 one-slot passes while the goal never fit).
  */
 import { describe, it, before } from 'node:test';
 import assert from 'node:assert';
 import Registry from 'prismarine-registry';
+import PrismarineRecipe from 'prismarine-recipe';
 import { VitalsModel } from '../src/agent/vitals_model.js';
 import { _setVersionForTest as loadMcData } from '../src/utils/mcdata.js';
 
@@ -24,7 +27,7 @@ before(async () => {
 
 function rigFull() {
     const v = Object.create(Voyager.prototype);
-    v.skills = [];
+    v.skills = [{ name: 'tossClutter', code: 'async function tossClutter(bot, n, plan) { return true; }', contract: { post: 'c => c.post.free > c.pre.free' }, effects: [], consumes: {}, deps: [] }];
     v.npGraph = null;
     v.progress = {
         subgoals: [{ task: 'Obtain 1 cod', parent: 'need:hunger', depth: 1 }],
@@ -49,6 +52,7 @@ function rigFull() {
                 return { slots, inventoryStart: 9, inventoryEnd: 45, emptySlotCount: () => 0 };
             })(),
             registry: Registry(VER),
+            recipesAll: (id) => PrismarineRecipe(Registry(VER)).Recipe.find(id),
             entity: { position: { x: 0, y: 64, z: 0 } },
             version: VER,
             currentWindow: null,
@@ -66,37 +70,31 @@ function rigFull() {
     v._serveUrgent = async () => false;
     for (const m of ['_checkHomeGround', '_watchWindows', '_watchDimension', '_oneshot', '_requeueDeferred', '_prefetchPlan']) v[m] = () => {};
     for (const m of ['_queueApiLintRepairs', '_gateTrial', '_backfillContracts', '_refactor', '_prune', '_generalise', '_split', '_retention', '_idlePractice']) v[m] = async () => false;
-    v.observe = () => ({ inventory: { cobblestone: 2304 }, nearby_blocks: [], position: '0,64,0', time: 'day 0', food_value: 12 });
+    v.observe = () => ({ inventory: { cobblestone: 2304 }, nearby_blocks: [], nearby_entities: [], position: '0,64,0', time: 'day 0', food_value: 12 });
     v.pursued = [];
     v._pursueProposedTask = async (task) => { v.pursued.push(task); return false; };
     v.proposeTask = async () => { throw new Error('proposeTask should not run'); };
     return v;
 }
 
-describe('fix126: a capacity-rejected taken subgoal queues a space-maker ahead of it', () => {
-    it('"Obtain 1 cod" with room for 0: no throw, space-maker first, cod kept behind it', async () => {
+describe('fix126/fix245: a capacity-rejected taken subgoal chains its slot need ahead of it', () => {
+    it('"Obtain 1 cod" with room for 0: no throw, tossClutter sized to cod first, cod retried behind it', async () => {
         const v = rigFull();
         await v._step();
         const q = v.progress.subgoals;
-        assert.strictEqual(q.length, 2, `expected [space-maker, cod], got ${JSON.stringify(q.map(s => s.task))}`);
-        assert.strictEqual(q[0].task, 'Free up inventory space');
-        assert.strictEqual(q[1].task, 'Obtain 1 cod');
-        assert.deepStrictEqual(v.pursued, [], 'the step ends after re-queueing; the next step runs the space-maker');
+        assert.strictEqual(q[0].task, 'tossClutter', JSON.stringify(q));
+        assert.strictEqual(q[0].slotRequest.item, 'cod');
+        assert.ok(q[0].slotRequest.slotsNeeded >= 1);
+        assert.ok(q.some(e => e.task === 'Obtain 1 cod' && e.retry === true), JSON.stringify(q.map(s => s.task)));
+        assert.ok(!q.some(e => e.task === 'Free up inventory space'), 'no free-text space goal');
+        assert.deepStrictEqual(v.pursued, [], 'the step ends after chaining; the next step runs the toss');
     });
-
-    it('the space-maker itself is a runnable task (next step pursues it)', async () => {
+    it('the next step runs the toss (a library skill goal), not a free-text space goal', async () => {
         const v = rigFull();
+        v._pursueProposedTask = async (task) => { v.pursued.push(task); return true; };
         await v._step();
         await v._step();
-        assert.deepStrictEqual(v.pursued, ['Free up inventory space']);
-    });
-
-    it('a second rejection does not stack duplicate space-makers', async () => {
-        const v = rigFull();
-        await v._step();           // queue: [space, cod]
-        await v._step();           // pursues space; stub returns false (not pursued) -> cod stays
-        await v._step();           // cod head again, still room 0
-        const spaces = v.progress.subgoals.filter((s) => s.task === 'Free up inventory space');
-        assert.strictEqual(spaces.length, 1, JSON.stringify(v.progress.subgoals.map((s) => s.task)));
+        assert.deepStrictEqual(v.pursued, ['tossClutter']);
+        assert.ok(v.progress.subgoals.some(e => e.task === 'Obtain 1 cod' && e.retry === true));
     });
 });
