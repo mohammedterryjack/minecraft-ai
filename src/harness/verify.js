@@ -1,0 +1,46 @@
+// VERIFY: the only success authority. Compares declared effects with a fresh state; TRUE / FALSE / UNKNOWN.
+export function invDiff(before, after) {
+    const d = {};
+    for (const k of new Set([...Object.keys(before), ...Object.keys(after)])) {
+        const v = (after[k] || 0) - (before[k] || 0);
+        if (v !== 0) d[k] = v;
+    }
+    return d;
+}
+
+// Failure classes (typed): NO_TARGET, PATH_FAIL, TOOL_TIER, MISSING_INGREDIENT, INVENTORY_FULL, INTERRUPTED, TIMEOUT,
+// DIED, PRIMITIVE_ERROR, NO_EFFECT.
+export function classify(output) {
+    const o = String(output || '');
+    if (/inventory is full|no room|not enough space|free up/i.test(o)) return 'INVENTORY_FULL';
+    if (/no .* (nearby|found|within)|could not find|not found|none (nearby|found)|is either not an item/i.test(o)) return 'NO_TARGET';
+    if (/path|unreachable|cannot reach|can't reach|no path|stuck/i.test(o)) return 'PATH_FAIL';
+    if (/need a .*pickaxe|can(no|')t harvest|harvest .*tool|requires one of/i.test(o)) return 'TOOL_TIER';
+    if (/missing|do not have enough|don't have enough|not enough|no fuel/i.test(o)) return 'MISSING_INGREDIENT';
+    return 'NO_EFFECT';
+}
+
+export function verify(step, before, after, run) {
+    if (run && run.died) return { verdict: 'FALSE', failure: 'DIED', gained: 0 };
+    const d = invDiff(before.inv, after.inv);
+    const gain = (item) => d[item] || 0;
+    let ok = false, gained = 0;
+    switch (step.action) {
+        case 'collect': case 'kill': case 'craft': case 'smelt':
+            gained = gain(step.item); ok = gained > 0; break;
+        case 'find':
+            ok = !!after.sees(step.kind, step.target); gained = ok ? 1 : 0; break;
+        case 'eat':
+            ok = after.food > before.food || gain(step.item) < 0; break;
+        case 'tossJunk':
+            ok = gain(step.item) < 0; break;
+        case 'shelter': case 'retreat':
+            ok = true; break;   // reflex-type actions: effect is safety, never learned from
+        default:
+            return { verdict: 'UNKNOWN', failure: 'PRIMITIVE_ERROR', gained: 0 };
+    }
+    if (ok) return { verdict: 'TRUE', failure: null, gained, partial: (step.action !== 'find' && gained < (step.count || 1)) };
+    if (run && run.timedout) return { verdict: 'FALSE', failure: 'TIMEOUT', gained: 0 };
+    if (run && run.interrupted) return { verdict: 'UNKNOWN', failure: 'INTERRUPTED', gained: 0 };
+    return { verdict: 'FALSE', failure: classify(run && run.output), gained: 0 };
+}

@@ -1,0 +1,85 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { makeGameData } from '../src/harness/gamedata.js';
+import { Planner } from '../src/harness/planner.js';
+const require = createRequire(import.meta.url);
+const gd = makeGameData(require('minecraft-data')('26.1'));
+const labels = (r) => r.steps.map(s => `${s.action}:${s.item || s.target}`);
+const mk = (present = [], extra = {}) => new Planner({ gd, present: b => present.includes(b), ...extra });
+
+test('harness planner: wooden pickaxe from nothing uses the wood species in sight', () => {
+    const r = mk(['spruce_log']).plan({ item: 'wooden_pickaxe', count: 1 }, {});
+    assert.ok(r.ok);
+    const l = labels(r);
+    assert.equal(l[0], 'collect:spruce_log');
+    assert.ok(l.includes('craft:crafting_table'));
+    assert.equal(l.at(-1), 'craft:wooden_pickaxe');
+    assert.ok(!l.some(x => x.startsWith('find:')), 'no find when a log is in sight');
+});
+
+test('harness planner: held logs are crafted, not collected again (the fix232 case)', () => {
+    const r = mk([]).plan({ item: 'wooden_pickaxe', count: 1 }, { spruce_log: 10, stick: 4 });
+    assert.ok(r.ok);
+    assert.deepEqual(labels(r).filter(x => x.startsWith('collect') || x.startsWith('find')), []);
+    assert.ok(labels(r).includes('craft:spruce_planks'));
+});
+
+test('harness planner: a crafted block is never a "find" source (no find crafting_table)', () => {
+    const r = mk([]).plan({ item: 'crafting_table', count: 1 }, {});
+    assert.ok(r.ok);
+    assert.ok(!labels(r).includes('find:crafting_table'));
+    assert.ok(labels(r).some(x => /^find:.*_log$/.test(x)), 'an unseen tree is a find step');
+});
+
+test('harness planner: stone pickaxe chains wooden pickaxe then cobblestone from stone', () => {
+    const r = mk(['oak_log', 'stone']).plan({ item: 'stone_pickaxe', count: 1 }, {});
+    assert.ok(r.ok);
+    const l = labels(r);
+    assert.ok(l.indexOf('craft:wooden_pickaxe') < l.indexOf('collect:cobblestone'));
+    const c = r.steps.find(s => s.action === 'collect' && s.item === 'cobblestone');
+    assert.equal(c.block, 'stone');
+    assert.equal(c.tool, 'wooden_pickaxe');
+});
+
+test('harness planner: iron pickaxe mines raw iron with a stone pickaxe and smelts it', () => {
+    const r = mk(['oak_log', 'stone', 'coal_ore', 'iron_ore']).plan({ item: 'iron_pickaxe', count: 1 }, { stone_pickaxe: 1, crafting_table: 1 });
+    assert.ok(r.ok);
+    const l = labels(r);
+    assert.ok(l.includes('collect:raw_iron'));
+    assert.ok(l.includes('smelt:iron_ingot'));
+    assert.ok(!l.some(x => x.startsWith('kill:')), 'iron never comes from killing a mob');
+    assert.ok(!l.includes('craft:stone_pickaxe'), 'the held stone pickaxe is used');
+});
+
+test('harness planner: mobs that are not farmable are never sources', () => {
+    const r = mk([]).plan({ item: 'iron_ingot', count: 3 }, {});
+    assert.ok(!labels(r).some(x => /iron_golem|husk|zombie/.test(x)));
+});
+
+test('harness planner: food from a visible cow', () => {
+    const r = mk([], { entityNear: e => e === 'cow' }).plan({ item: 'beef', count: 2 }, {});
+    assert.ok(r.ok);
+    assert.deepEqual(labels(r), ['kill:beef']);
+});
+
+test('harness planner: banned edge is routed around', () => {
+    const r = mk(['oak_log', 'birch_log'], { banned: (k, t) => k === 'collect' && t === 'birch_log' }).plan({ item: 'oak_planks', count: 4 }, {});
+    assert.ok(r.ok);
+    assert.ok(!r.steps.some(s => s.block === 'birch_log'));
+});
+
+test('harness planner: learned edge cost changes the choice', () => {
+    const base = mk(['stone', 'cobblestone']).plan({ item: 'cobblestone', count: 3 }, { wooden_pickaxe: 1 });
+    const pick = base.steps.find(s => s.action === 'collect').block;
+    const other = pick === 'stone' ? 'cobblestone' : 'stone';
+    const r = mk(['stone', 'cobblestone'], { edgeCost: (k, t) => (k === 'collect' && t === pick ? 6 : 1) }).plan({ item: 'cobblestone', count: 3 }, { wooden_pickaxe: 1 });
+    assert.equal(r.steps.find(s => s.action === 'collect').block, other);
+});
+
+test('harness planner: eyes of ender chain to pearls and blaze rods', () => {
+    const r = mk([]).plan({ item: 'ender_eye', count: 12 }, {});
+    assert.ok(r.ok);
+    assert.ok(labels(r).includes('kill:ender_pearl'));
+    assert.ok(labels(r).includes('kill:blaze_rod'));
+});

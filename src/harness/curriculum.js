@@ -1,0 +1,57 @@
+// Goal policy: survival first, then a fixed tech-tree ladder toward the Ender Dragon (Voyager tech-tree milestones,
+// GITM/Odyssey task ladders, speedrun ordering). Player chat requests are handled by the conversation layer on top.
+export const LADDER = [
+    { item: 'crafting_table', count: 1, station: true },
+    { item: 'wooden_pickaxe', count: 1 },
+    { item: 'stone_pickaxe', count: 1 },
+    { item: 'stone_sword', count: 1 },
+    { item: 'stone_axe', count: 1 },
+    { item: 'furnace', count: 1, station: true },
+    { item: 'coal', count: 8 },
+    { item: 'torch', count: 8 },
+    { item: 'iron_pickaxe', count: 1 },
+    { item: 'iron_sword', count: 1 },
+    { item: 'shield', count: 1 },
+    { item: 'bucket', count: 1 },
+    { item: 'iron_chestplate', count: 1 },
+    { item: 'iron_leggings', count: 1 },
+    { item: 'iron_helmet', count: 1 },
+    { item: 'iron_boots', count: 1 },
+    { item: 'diamond_pickaxe', count: 1 },
+    { item: 'diamond_sword', count: 1 },
+    { item: 'obsidian', count: 10 },
+    { item: 'flint_and_steel', count: 1 },
+    { special: 'build_nether_portal' },
+    { item: 'blaze_rod', count: 7 },
+    { item: 'ender_pearl', count: 12 },
+    { item: 'ender_eye', count: 12 },
+    { special: 'locate_stronghold' },
+    { special: 'kill_ender_dragon' },
+];
+
+export const NIGHT = (t) => t >= 12800 && t <= 23200;
+
+export function ladderDone(entry, state) {
+    if (entry.special) return false;
+    if ((state.inv[entry.item] || 0) >= entry.count) return true;
+    if (entry.station && state.stationNear(entry.item)) return true;
+    // A held better tool satisfies a lower tier (stone_pickaxe satisfies wooden_pickaxe).
+    const m = /^(wooden|stone|iron|diamond)_(pickaxe|sword|axe|shovel)$/.exec(entry.item);
+    if (m) {
+        const tiers = ['wooden', 'stone', 'iron', 'diamond', 'netherite'];
+        const i = tiers.indexOf(m[1]);
+        return tiers.slice(i + 1).some(t => (state.inv[`${t}_${m[2]}`] || 0) > 0);
+    }
+    return false;
+}
+
+// The next goal: first ladder entry not done and not parked.
+export function nextLadderGoal(state, parked) {
+    for (const e of LADDER) {
+        if (ladderDone(e, state)) continue;
+        const key = e.special ? `special:${e.special}` : `${e.item}:${e.count}`;
+        if (parked(key)) continue;
+        return { ...e, key };
+    }
+    return null;
+}
