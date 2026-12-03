@@ -131,7 +131,10 @@ export class Harness {
         if (!this.agent.isIdle() || this.agent.self_prompter.isActive()) return;
         if (!this.gd) {
             this.gd = makeGameData(bot.registry);
-            if (!this.mem.data.firstBoot) { this.mem.data.firstBoot = new Date().toISOString(); this.mem.save(); }
+            // First harness boot: the earliest recorded milestone if older than now (stores from before this field).
+            const earliest = Object.values(this.mem.data.done || {}).filter(v => typeof v === 'string').sort()[0];
+            const fb = this.mem.data.firstBoot;
+            if (!fb || (earliest && earliest < fb)) { this.mem.data.firstBoot = earliest && earliest < new Date().toISOString() ? earliest : (fb || new Date().toISOString()); this.mem.save(); }
             bot.on('death', () => { this.died = true; });
             bot.on('entityDead', (e) => { if (e && e.name === 'ender_dragon') { this.mem.data.dragonDead = new Date().toISOString(); this.mem.save(); console.log('[harness] MILESTONE ender_dragon killed'); } });
         }
