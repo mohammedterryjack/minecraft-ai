@@ -4458,6 +4458,9 @@ Use only c; no other globals.`;
         // differently on a mob miss; lilo counted 14 duplicated hostile-scan fragments across them.
         const appr = approachGoal(task);
         if (appr && has('approachMob')) return { name: 'approachMob', call: `await approachMob(bot, ${JSON.stringify(appr.item)});` };
+        // fix233: a reach goal is the Finding primitive (search the loaded world, explore outward)
+        const rch = reachGoal(task);
+        if (rch && has('findBlock')) return { name: 'findBlock', call: `await findBlock(bot, ${JSON.stringify(rch.item)});` };
         const harv = task.match(/^harvest\s+(\d+)\s+([a-z_]+)/i);
         if (harv && has('harvestCrop')) return { name: 'harvestCrop', call: `await harvestCrop(bot, ${JSON.stringify(harv[2].toLowerCase())}, ${harv[1]});`, check: 'output' };
         // fix113: a mine goal names either an ore BLOCK ("Mine 10 iron_ore") or the product it drops
@@ -10317,6 +10320,56 @@ Voyager.SEEDED_PRIMITIVES = [
     }
     log(bot, 'approachMob: could not close on ' + mobType + '; closest ' + (isFinite(closest) ? closest.toFixed(1) : 'unknown') + ' blocks');
     return false;
+}`,
+        deps: [],
+    },
+    // fix233: Finding (Plan4MC's Finding skill: explore to locate, then approach; arXiv:2303.16563). "reach <block>"
+    // had no primitive: it went to lexical matches (reach birch_log -> collectLogs, reach wheat ->
+    // equipWheatSeedsForLuring) or the code model, and no reach goal succeeded in the live log (3 Dec). The search
+    // radius is the loaded world (the farthest loaded chunk column, i.e. the server's view distance), not a constant.
+    // A block outside it is searched for by an expanding square (legs of one loaded radius, growing every second
+    // leg), rescanning after each leg; a leg that cannot be travelled ends the search with the reach need.
+    {
+        name: 'findBlock',
+        description: 'Find a block type: search the whole loaded world, walk to the nearest one, and if none is loaded explore outward in an expanding square until one is seen. Returns true once the block is in sight nearby.',
+        task: 'find a block',
+        code: `async function findBlock(bot, blockName) {
+    if (!blockName || typeof blockName !== 'string') throw new Error('findBlock: blockName must be a block name string, got ' + JSON.stringify(blockName));
+    if (!Object.hasOwn(bot.registry.blocksByName, blockName)) throw new Error('findBlock: ' + blockName + ' is not a block in the game data');
+    const loadedRadius = () => {
+        const p = bot.entity.position;
+        let r = 0;
+        for (const c of bot.world.getColumns()) {
+            const cx = Number(c.chunkX) * 16 + 8, cz = Number(c.chunkZ) * 16 + 8;
+            r = Math.max(r, Math.hypot(cx - p.x, cz - p.z));
+        }
+        if (!(r > 0)) throw new Error('findBlock: no loaded chunk columns around the bot');
+        return Math.floor(r);
+    };
+    const DIRS = [[1, 0], [0, 1], [-1, 0], [0, -1]];
+    for (let leg = 0; ; leg++) {
+        if (bot.interrupt_code) return false;
+        const radius = loadedRadius();
+        const block = getNearestBlock(bot, blockName, radius);
+        if (block) {
+            log(bot, 'findBlock: ' + blockName + ' at ' + block.position + ' (' + block.position.distanceTo(bot.entity.position).toFixed(0) + ' blocks; loaded radius ' + radius + ')');
+            await goToPosition(bot, block.position.x, block.position.y, block.position.z, 2);
+            if (bot.interrupt_code) return false;
+            const seen = getNearbyBlockTypes(bot).includes(blockName);
+            log(bot, seen ? 'findBlock: reached ' + blockName : 'findBlock: walked toward ' + blockName + ' but it is not in sight');
+            return seen;
+        }
+        const [dx, dz] = DIRS[leg % DIRS.length];
+        const length = radius * (Math.floor(leg / 2) + 1);
+        const p = bot.entity.position;
+        log(bot, 'findBlock: no ' + blockName + ' in the loaded world (radius ' + radius + '); exploring ' + length + ' blocks ' + ['east', 'south', 'west', 'north'][leg % DIRS.length]);
+        const moved = await travelTo(bot, Math.round(p.x + dx * length), Math.round(p.y), Math.round(p.z + dz * length));
+        if (!moved) {
+            __mcPreconditionUnmet__(bot, { need: { item: blockName, count: 1, reason: 'reach' } });
+            log(bot, 'findBlock: could not travel on to search for ' + blockName);
+            return false;
+        }
+    }
 }`,
         deps: [],
     },
