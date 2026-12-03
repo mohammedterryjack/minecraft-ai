@@ -454,6 +454,31 @@ export function installViolations(candidate, skills) {
     return violations;
 }
 
+// fix231: the whole library checked at once. _libraryViolations used to call installViolations once per skill, and
+// each call re-derives every other skill's edges (depsOf over all code): N^2 parses. Live 3 Dec 2026 (about 1500
+// skills) that was 128 s of synchronous boot (cpu profile: stripStrings/stripComments/depsOf under _relink), which
+// starved the MindServer ping and crashed the 17:16 GMT boot ("ping timeout ... exited code=1"). With every skill
+// installed, each candidate's graph IS the library graph (non-seeded edges from code, seeded from stored deps; after
+// _relink a stored non-seeded deps equals depsOf of its code), so one graph and one cycle search give the same answer:
+// every self-forwarding skill, and every cycle (each cycle contains at least one skill, so it was found per member).
+export function libraryViolations(skills) {
+    if (!Array.isArray(skills)) throw new Error('[fix231] libraryViolations: skills must be an array');
+    const names = new Set();
+    for (const s of skills) {
+        if (typeof s.name !== 'string' || s.name.length === 0) throw new Error('[fix231] libraryViolations: skill set entry missing name');
+        names.add(s.name);
+    }
+    const self = [];
+    const graph = {};
+    for (const s of skills) {
+        if (typeof s.code !== 'string') throw new Error(`[psn] relink: skill ${s.name} has no code`);
+        if (!Array.isArray(s.deps)) throw new Error(`[psn] relink: skill ${s.name} has no deps array`);
+        if (unconditionalSelfForward(s.code) !== null) self.push(s.name);
+        graph[s.name] = s.seeded === true ? s.deps : depsOf(s.code, s.name, names);
+    }
+    return { self, cycles: findAllCycles(graph) };
+}
+
 export function newStats() { return { success: 0, fail: 0, streakFail: 0, tasks: [] }; }
 export function recordRun(stats, task, ok) {
     if (ok) { stats.success++; stats.streakFail = 0; if (task && !stats.tasks.includes(task)) { stats.tasks.push(task); stats.tasks = stats.tasks.slice(-10); } }

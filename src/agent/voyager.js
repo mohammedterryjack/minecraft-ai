@@ -30,7 +30,7 @@ import { CONTEXT_FULL } from '../models/ollama.js';
 import { createStepModel } from './step_model.js';
 import { setCallDurationStore } from '../models/call_durations.js';
 import { setMovementStore, learnedKinds, recordStep, recordCut, stepBound, noteUnbounded } from '../utils/movement_model.js';
-import { signatureOf, depsOf, missingCalls, installViolations, newStats, recordRun, rate, gateLog, instrumentSrc, annotateTrace, traceText, blame, blameAll, parentsOf, thrownIn, declaredNames, skillSourceViolations, splitGeneratedCode, oneFunctionFeedback, entryCallFeedback, missingReturnFeedback, markerCallsMissing, markerGateNames, collapseRepeats, parsesAsScript, pastedLibrarySkills, groupVaryingLines, structuredTrace, flatCopy } from './skill_graph.js';
+import { signatureOf, depsOf, missingCalls, installViolations, libraryViolations, newStats, recordRun, rate, gateLog, instrumentSrc, annotateTrace, traceText, blame, blameAll, parentsOf, thrownIn, declaredNames, skillSourceViolations, splitGeneratedCode, oneFunctionFeedback, entryCallFeedback, missingReturnFeedback, markerCallsMissing, markerGateNames, collapseRepeats, parsesAsScript, pastedLibrarySkills, groupVaryingLines, structuredTrace, flatCopy } from './skill_graph.js';
 import { writeCodePromptDump } from '../models/code_prompt_dump.js';
 import { getBareAPI, collectBareApiUsedInSource, PRECONDITION_UNMET_BINDING } from './coder.js';   // fix40: unified bare-name API helper
 import { withStallPhase } from '../utils/event_loop_guard.js';
@@ -1328,16 +1328,12 @@ export class Voyager {
             for (let i = 1; i < nodes.length; i++) if (nodes[i] < nodes[min]) min = i;
             return [...nodes.slice(min), ...nodes.slice(0, min), nodes[min]];
         };
-        for (const s of this.skills) {
-            if (typeof s.code !== 'string') throw new Error(`[psn] relink: skill ${s.name} has no code`);
-            if (!Array.isArray(s.deps)) throw new Error(`[psn] relink: skill ${s.name} has no deps array`);
-            for (const v of installViolations({ name: s.name, code: s.code, deps: s.deps }, this.skills)) {
-                if (v.kind === 'self') self.push(s.name);
-                else if (v.kind === 'cycle') {
-                    const key = canon(v.path).join(' -> ');
-                    if (!seen.has(key)) { seen.add(key); cycles.push(canon(v.path)); }
-                } else throw new Error(`[fix88] unknown violation kind ${JSON.stringify(v.kind)}`);
-            }
+        // fix231: one library graph and one cycle search (libraryViolations), not installViolations per skill (N^2 depsOf)
+        const found = libraryViolations(this.skills);
+        self.push(...found.self);
+        for (const path of found.cycles) {
+            const key = canon(path).join(' -> ');
+            if (!seen.has(key)) { seen.add(key); cycles.push(canon(path)); }
         }
         return { self, cycles };
     }
