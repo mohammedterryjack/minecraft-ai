@@ -21,6 +21,17 @@ const feed = (kind, text) => push(S.feed, { kind, text: String(text).slice(0, 22
 
 function parseLine(l) {
   let m;
+  // harness brain (settings.brain = harness)
+  if ((m = l.match(/^\[harness\] goal (\S+) \(([^)]*)\); plan (.*); doing (.*)$/))) {
+    const goal = m[1], why = m[2], doing = m[4];
+    if (S.task !== goal) feed('task', 'Goal: ' + goal.replace(/:/, ' ×') + ' (' + why + ')');
+    S.task = goal.replace(/:/, ' ×') + ' — ' + why; S.hplan = m[3].split(' > ').slice(0, 8); S.hdoing = doing; S.updated = Date.now(); return; }
+  if ((m = l.match(/^\[harness\] VERIFY (.*?): (TRUE|FALSE|UNKNOWN)(.*?) gained (\d+) in ([\d.]+)s; p=([\d.]+)/))) {
+    const ok = m[2] === 'TRUE'; if (ok) S.success++; else if (m[2] === 'FALSE') S.fail++;
+    S.critic = { attempt: 0, ok, text: `${m[1]}: ${m[2]}${m[3]} (+${m[4]}, ${m[5]}s, p=${m[6]})`, t: Date.now(), verify: true };
+    feed('critic', (ok ? '✔ ' : '✘ ') + m[1] + (ok ? ` (+${m[4]})` : ` — ${m[2]}${m[3]}`)); S.updated = Date.now(); return; }
+  if ((m = l.match(/^\[harness\] MILESTONE (\S+) reached/))) { push(S.milestonesReached, m[1].replace(/:\d+$/, ''), 30); feed('psn', '★ milestone: ' + m[1].replace(/:\d+$/, '')); S.updated = Date.now(); return; }
+  if ((m = l.match(/^\[harness\] (.*(banned|parked).*)$/))) { feed('fail', m[1].slice(0, 200)); return; }
   if ((m = l.match(/^\[voyager\] new task: (.*)/))) { S.task = m[1].slice(0, 160); feed('task', 'New task: ' + S.task);
     if ((m = l.match(/birch hut at x=(-?\d+), y=(-?\d+), z=(-?\d+)/))) S.hut = { x: +m[1], y: +m[2], z: +m[3] }; }
   else if ((m = l.match(/^\[voyager\] attempt (\d+) critic: success=(true|false)\s*(.*)/))) {
@@ -68,6 +79,21 @@ function loadSkills() {
     S.skills.names = names; S.skills.count = names.length; } catch {}
 }
 loadSkills(); setInterval(loadSkills, 5000);
+
+// harness learning store: status (goal / plan / action / verdict) and the learned success rates
+const HDIR = path.join(ROOT, `bots/${AGENT}/harness`);
+function loadHarness() {
+  try {
+    const st = JSON.parse(fs.readFileSync(path.join(HDIR, 'status.json'), 'utf8'));
+    const mem = JSON.parse(fs.readFileSync(path.join(HDIR, 'memory.json'), 'utf8'));
+    const stats = Object.entries(mem.stats || {}).filter(([, v]) => v.n > 0)
+      .map(([k, v]) => ({ k, p: v.a / (v.a + v.b), n: v.n })).sort((a, b) => b.n - a.n).slice(0, 6);
+    S.harness = { goal: st.goal, plan: st.plan, action: st.action, verdict: st.verdict, note: st.note, stats,
+      places: Object.values(mem.world || {}).reduce((s, l) => s + l.length, 0), milestones: Object.keys(mem.done || {}) };
+    S.milestone = { name: st.goal || '—', next: (st.plan || []).slice(0, 3).join(' → ') };
+  } catch { /* harness not running */ }
+}
+loadHarness(); setInterval(loadHarness, 2000);
 
 // MindServer (read-only listener, like its web UI)
 const ms = ioc(MS_URL, { reconnection: true, transports: ['websocket', 'polling'] });
