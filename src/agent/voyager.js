@@ -8846,8 +8846,17 @@ IMPORTANT: All functions use bare names. Do NOT write skills.X or world.X - call
         const rf = this.progress.refactors?.[id]; let n = 0;
         for (const e of this.skills) if (e.candidate?.refactor === id) { delete e.candidate; n++; }
         for (const e of this.skills) if (e.refactorOf === id && e.prev) { Object.assign(e, { code: e.prev.code, description: e.prev.description, deps: e.prev.deps, stats: e.prev.stats }); writeAtomic(`${this.dir}/${e.name}.js`, `// ${e.description}\n${e.code}\n`); delete e.refactorOf; n++; }
-        if (rf) { const h = this.skills.find(s => s.name === rf.helper); if (h && !this.skills.some(s => !s.mergedInto && (s.deps || []).includes(rf.helper))) h.demoted = true; rf.rolledBack = by; this._saveProgress(); }
-        this._saveSkills(); gateLog(`ROLLBACK refactor ${id} (rejected: ${by}): ${n} rewritten skill(s) restored; helper ${rf?.helper || '?'} retired if unused`);
+        // fix226: a split's sub-skills exist only to be called by its rewritten main. Rolled back, they are retired by the same
+        //        rule as an extracted helper (no remaining caller), instead of staying live with none: 393 of 972 live skills
+        //        (index 3 Dec) were split sub-skills that no live skill or candidate calls, competing in replay and practice.
+        const calledBy = name => this.skills.some(s => !s.mergedInto && ((s.deps || []).includes(name) || (s.candidate?.deps || []).includes(name)));
+        let retired = 0;
+        if (rf) {
+            const h = this.skills.find(s => s.name === rf.helper); if (h && !calledBy(rf.helper)) h.demoted = true;
+            for (const sub of rf.subs || []) { const e = this.skills.find(s => s.name === sub); if (e && !e.demoted && !calledBy(sub)) { e.demoted = true; retired++; } }
+            rf.rolledBack = by; this._saveProgress();
+        }
+        this._saveSkills(); gateLog(`ROLLBACK refactor ${id} (rejected: ${by}): ${n} rewritten skill(s) restored; helper ${rf?.helper || '?'} retired if unused${rf?.subs ? `; ${retired} of ${rf.subs.length} split sub-skill(s) retired (no remaining caller)` : ''}`);
     }
     // fix34 (PSN prune): demote unused low-maturity skills; no code model call, just mark demoted
     async _prune() {
@@ -8949,7 +8958,15 @@ IMPORTANT: All functions use bare names. Do NOT write skills.X or world.X - call
         }
         this.progress.refactors = { ...(this.progress.refactors || {}), [id]: { main: e.name, subs: subs.map(s => s[0]), kind: 'split', at: Date.now() } }; this._saveProgress();
         this._lastEffects = e.effects;
-        await this.saveSkill(e.name, e.description, main[1], `split ${id}`, { refactor: id });
+        // fix226: the rewritten main is what calls the sub-skills. When the gate rejects it (live: "REJECT escapeColdOceanStall:
+        //        calls unknown skills verifyEscapeSuccess", a sub-skill the DUP gate had recorded on a sibling with no file), the
+        //        split did not happen: its sub-skills have no caller. The result was ignored and the split logged as added.
+        if (await this.saveSkill(e.name, e.description, main[1], `split ${id}`, { refactor: id }) === false) {
+            console.log(`!!! [psn] split ${id} FAILED: rewritten ${e.name} rejected by the save gate; rolling back its sub-skills`);
+            this._recordSplitFailure(e.name, e.code, `rewritten ${e.name} rejected by the save gate`);
+            this._rollbackRefactor(id, `rewritten ${e.name} rejected by the save gate`);
+            return false;
+        }
         console.log(`[psn] split ${id}: ${subs.length} sub-skill(s) added; ${e.name} rewritten and under verification`);
         return true;
     }
