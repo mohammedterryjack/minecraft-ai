@@ -50,6 +50,7 @@ function liveRegen() {
 function mkV({ vitals, food = 14 }) {
     const v = Object.create(Voyager.prototype);
     v.mobSightings = { has: () => true };
+    v._mobPresent = () => true;   // fix229: and every mob is perceived now (a source)
     const bot = {
         health: 18, food,
         game: { maxHealth: 20, maxFood: 20 },

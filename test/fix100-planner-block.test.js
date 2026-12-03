@@ -98,6 +98,7 @@ describe('fix100 planner', () => {
                 let recipeCalls = 0, edgeCalls = 0, smeltGets = 0;
                 const v = Object.create(Voyager.prototype);
                 v.mobSightings = { has: () => true };   // fix175: this fixture treats every mob as sighted
+                v._mobPresent = () => true;   // fix229: and every mob is perceived now (a source)
                 v.agent = { bot: { version: VER, registry, recipesAll: (id) => { recipeCalls++; return Recipe.find(id); }, inventory: { emptySlotCount: () => 1 } } };
                 v.skills = [];
                 v.progress = { subgoals: [], decomposed: {}, failed: [], completedAt: {}, completed: [], blockers: [], recipeEdges, goalStats: proxied, goalFailStates: [] };
@@ -164,6 +165,7 @@ describe('fix100 craft reroute', () => {
     function replayVoyager(effects) {
         const v = Object.create(Voyager.prototype);
         v.mobSightings = { has: () => true };   // fix175: this fixture treats every mob as sighted
+        v._mobPresent = () => true;   // fix229: and every mob is perceived now (a source)
         v.agent = { bot: craftBot(), openChat() {} };
         v.skills = [skill('craftItem', ['bread']), skill('obtainItem', effects)];
         v.npGraph = { confirmedProduces() { return []; } };

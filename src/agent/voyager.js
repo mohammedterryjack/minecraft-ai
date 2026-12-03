@@ -417,6 +417,22 @@ function approachGoal(task) {
     return { count: 1, item, items: [item], verb: 'approach' };
 }
 
+// fix229 (audit #1, fix223 design): a mob is a loot SOURCE only while it is perceived present, read from the
+// current observation (observe().nearby_entities, the list _approachHolds verifies an approach against). The
+// permanent mobSightings memory (mob_sightings.json: names only, no position, no time) is a world fact for the
+// proposal gate ("never been sighted in this world") and a prompt hint; it is not a source. Same rule as a block
+// source, which counts only when it is reachable now (recipe_plan.js reachableCollect). Live 3 Dec 16:2x GMT:
+// "Craft 1 iron_pickaxe" -> "Kill 2 iron_golem" -> "approach iron_golem" while the bot stood at y=15 underground
+// holding 2 raw_iron; approach iron_golem had 1 success in 226 attempts (learning-audit-20261202.md #1).
+// Golems spawn only around villages or when built (https://minecraft.wiki/w/Iron_Golem#Spawning), so a golem seen
+// once is not evidence of one reachable now. Presence is re-read on every call: no decay timer, no radius of ours.
+export function mobPresent(state, name) {
+    if (!state || typeof state !== 'object') throw new Error('[fix229] mobPresent: an observed state is required');
+    const near = Array.isArray(state.nearby_entities) ? state.nearby_entities : state.entities;
+    if (!Array.isArray(near)) throw new Error('[fix229] mobPresent: state.nearby_entities (array) is required');
+    return near.includes(name);
+}
+
 // "Smelt 6 raw_iron into 6 iron_ingot" -> verify by output gained
 function smeltGoal(task) {
     task = goalSentence(task);
@@ -3276,7 +3292,7 @@ Use only c; no other globals.`;
                 foodValue,
                 costOf: (item, count, inventory) => planner.cost(item, count, inventory, true),
                 prerequisites: (item, count, inventory) => planner.prerequisites(item, count, inventory),
-                entityDroppersFor: (item) => entityDroppers(registry, item).filter((m) => this.mobSightings.has(m)),   // fix175: sighted mobs only, see obtainPlanner.mobSighted
+                entityDroppersFor: (item) => entityDroppers(registry, item).filter((m) => this._mobPresent(before, m)),   // fix229: mobs perceived in this observation only, see obtainPlanner.mobSighted
             });
         });
         if (plan.executable) {
@@ -5089,6 +5105,10 @@ Use only c; no other globals.`;
         throw new Error(`[fix55] _ensureHolds called for a non-ensure goal (${goal.verb})`);
     }
     // fix83: a "reach" goal holds when the block is observed nearby (exact block name in observe().nearby_blocks)
+    // fix229: is this mob perceived in this observation (a loot source now)? One method so planner and hunger serve agree.
+    _mobPresent(state, name) {
+        return mobPresent(state, name);
+    }
     _reachHolds(goal, state) {
         if (goal.verb !== 'reach') throw new Error(`[fix83] _reachHolds called for a non-reach goal (${goal.verb})`);
         if (!Array.isArray(state.nearby_blocks)) throw new Error('[fix83] state.nearby_blocks (array) required for reach goals');
@@ -5315,11 +5335,9 @@ Use only c; no other globals.`;
                 return memo.get(item);
             },
             present: reachableBlock,
-            // fix175: an entity loot source counts only if the mob has been sighted in this world
-            // (or is nearby right now) — the same world fact the task gate enforces at 7342.
-            mobSighted: (name) => this.mobSightings.has(name)
-                || (Array.isArray(state.nearby_entities) ? state.nearby_entities
-                    : Array.isArray(state.entities) ? state.entities : []).includes(name),
+            // fix175 -> fix229: an entity loot source counts only while the mob is perceived in this observation
+            // (mobPresent). The mobSightings memory stays the proposal gate's world fact and a prompt hint.
+            mobSighted: (name) => this._mobPresent(state, name),
             proven: item => Object.hasOwn(this.progress.recipeEdges, item) && this.progress.recipeEdges[item].status === 'proven',
             edgeSuccess: (item, verb) => {
                 let byVerb = edgeMemo.get(item);

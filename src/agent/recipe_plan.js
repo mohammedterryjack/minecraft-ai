@@ -60,7 +60,7 @@ export function obtainPlanner({ registry, recipesOf, known, proven, edgeSuccess,
     // sighted in this world"). A mob nobody has sighted is not a source in THIS world even though
     // game-data loot lists it (live 23 Nov: hunger planned "Kill 1 hoglin" from stale world memory;
     // the gate rejected it every step in a tight loop with the urgent-need re-planner).
-    if (typeof mobSighted !== 'function') throw new Error('[fix175] obtainPlanner: mobSighted(entity) required (has this mob been seen in this world)');
+    if (typeof mobSighted !== 'function') throw new Error('[fix175] obtainPlanner: mobSighted(entity) required (is this mob a source now: fix229 perceived present)');
     if (registry.entityLoot === undefined || registry.entityLoot === null) throw new Error('[fix96] obtainPlanner: registry.entityLoot required');
     if (!registry.blockLoot) throw new Error('[fix81] obtainPlanner: registry.blockLoot required');
     const itemName = id => {
@@ -118,7 +118,7 @@ export function obtainPlanner({ registry, recipesOf, known, proven, edgeSuccess,
         const out = [];
         for (const e of entityEntries) {
             if (!e || typeof e.entity !== 'string' || !Array.isArray(e.drops)) throw new Error(`[fix96] entityLoot entry is malformed: ${JSON.stringify(e)}`);
-            // fix175: an unseen mob is not a source in this world (see the mobSighted option).
+            // fix175/fix229: a mob that is not perceived now is not a source (see the mobSighted option).
             if (!mobSighted(e.entity)) continue;
             for (const d of e.drops) {
                 if (d.item !== item) continue;

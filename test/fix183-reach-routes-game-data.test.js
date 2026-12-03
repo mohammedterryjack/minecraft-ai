@@ -39,7 +39,7 @@ function mk() {
 
 // a state with nothing perceived: present(block) is false for every block
 function blindState(inventory) {
-    return { inventory, nearby_blocks: [], perceived_at: {} };
+    return { inventory, nearby_blocks: [], nearby_entities: [], perceived_at: {} };
 }
 
 const quiet = f => { const o = console.log; console.log = () => {}; try { return f(); } finally { console.log = o; } };

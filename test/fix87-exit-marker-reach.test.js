@@ -108,6 +108,7 @@ describe('fix87: no block of a registry type within search range is a reach need
     function vWith(bot) {
         const v = Object.create(Voyager.prototype);
         v.mobSightings = { has: () => true };   // fix175: this fixture treats every mob as sighted
+        v._mobPresent = () => true;   // fix229: and every mob is perceived now (a source)
         v.agent = { bot, openChat() {} };
         v.skills = [];
         v.npGraph = null;
@@ -186,6 +187,7 @@ describe('fix87: a dropped-need candidate does not fail the caller step', () => 
     it('a dedicated trial returns unverified and does not throw', async () => {
         const v = Object.create(Voyager.prototype);
         v.mobSightings = { has: () => true };   // fix175: this fixture treats every mob as sighted
+        v._mobPresent = () => true;   // fix229: and every mob is perceived now (a source)
         const incumbent = Voyager.SEEDED_PRIMITIVES.find(p => p.name === 'pickupNearbyItems').code;
         v.skills = [{
             name: 'pickupNearbyItems',
