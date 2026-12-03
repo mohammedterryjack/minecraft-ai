@@ -4,6 +4,13 @@ import { furnaceInputsOf } from '../agent/furnace_recipes.js';
 
 const BAD_SOURCE = /^(infested_|budding_|spawner$|bedrock$|reinforced_deepslate$|end_portal|nether_portal|.*_wall_sign$|.*_sign$|.*_bed$|.*_door$|.*_shulker_box$|chest$|barrel$|.*potted_)/;
 
+// Corrections where minecraft-data's blockLoot disagrees with the vanilla loot tables (it lists leaves -> stick and
+// apple at chance 1; vanilla is 2% and 0.5%). Data fixes only; behaviour stays generic.
+const LOOT_FIX = [
+    { block: /_leaves$/, item: 'stick', chance: 0.02 },
+    { block: /_leaves$/, item: 'apple', chance: 0.005 },
+];
+
 export function makeGameData(registry) {
     if (!registry || !registry.itemsByName || !registry.blocksByName) throw new Error('[harness] makeGameData: registry required');
     const itemName = (id) => (registry.items[id] ? registry.items[id].name : null);
@@ -58,18 +65,29 @@ export function makeGameData(registry) {
     }
     // Chance drops from block loot tables (gravel -> flint 1/3). Silk-touch-only and rare (<10%) drops are not plans.
     const chanceOf = new Map();   // `${item}<${block}` -> drop chance
+    const rare = new Set();       // `${item}<${block}` with chance < 10% (leaves -> stick 2%): never a plan source
     if (registry.blockLoot) for (const [bname, loot] of Object.entries(registry.blockLoot)) {
         const b = registry.blocksByName[bname];
         if (!b || BAD_SOURCE.test(bname) || b.diggable === false || b.hardness === null || b.hardness < 0) continue;
         for (const d of (loot && loot.drops) || []) {
             if (!d || !d.item || d.silkTouch || d.item === bname) continue;
-            const c = typeof d.dropChance === 'number' ? d.dropChance : 1;
-            if (c < 0.1 || !registry.itemsByName[d.item]) continue;
+            const fix = LOOT_FIX.find(f => f.block.test(bname) && f.item === d.item);
+            const c = fix ? fix.chance : typeof d.dropChance === 'number' ? d.dropChance : 1;
+            if (!registry.itemsByName[d.item]) continue;
+            if (c < 0.1) { rare.add(`${d.item}<${bname}`); continue; }
             if (!sourceIndex.has(d.item)) sourceIndex.set(d.item, []);
             const list = sourceIndex.get(d.item);
             if (!list.includes(bname)) list.push(bname);
             if (c < 1) chanceOf.set(`${d.item}<${bname}`, Math.max(chanceOf.get(`${d.item}<${bname}`) || 0, c));
         }
+    }
+    // A rare loot-table drop is not a source even when the block's plain drop list names it (live 22:54: "collect 1
+    // stick from cherry_leaves" planned instead of crafting sticks from planks).
+    for (const key of rare) {
+        if (chanceOf.has(key)) continue;   // some other drop entry of the same item is not rare
+        const [item, b] = key.split('<');
+        const list = sourceIndex.get(item);
+        if (list) { const i = list.indexOf(b); if (i >= 0) list.splice(i, 1); if (!list.length) sourceIndex.delete(item); }
     }
     function dropChance(item, block) { return chanceOf.get(`${item}<${block}`) ?? 1; }
     for (const list of sourceIndex.values()) list.sort();

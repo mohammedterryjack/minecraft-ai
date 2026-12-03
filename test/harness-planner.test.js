@@ -90,3 +90,12 @@ test('harness planner: planks blocks in sight (a village house) are not a planks
     assert.ok(!r.steps.some(s => s.action === 'collect' && /_planks$|crafting_table/.test(s.block)));
     assert.equal(r.steps[0].block, 'spruce_log');
 });
+
+test('harness gamedata: rare loot drops (leaves -> stick) are not sources; gravel -> flint is', async () => {
+    const { makeGameData } = await import('../src/harness/gamedata.js');
+    const { createRequire } = await import('node:module');
+    const gd = makeGameData(createRequire(import.meta.url)('minecraft-data')('26.1'));
+    assert.ok(!gd.sourceBlocks('stick').some(b => /leaves/.test(b)), gd.sourceBlocks('stick').join(','));
+    assert.ok(gd.sourceBlocks('flint').includes('gravel'));
+    assert.ok(gd.sourceBlocks('coal').includes('coal_ore'));
+});
