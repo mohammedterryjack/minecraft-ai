@@ -108,7 +108,7 @@ describe('fix85 (C): a nested need stays on the nested frame', () => {
         assert.ok(needs === null || needs.every(n => n.item !== 'stick' && n.item !== 'iron_pickaxe'), JSON.stringify(needs));
         if (needs !== null) {
             assert.strictEqual(v._chainNeeds('Collect 4 oak_planks', needs, v.observe()), true);
-            assert.ok(!v.progress.subgoals.some(s => s.task === 'Craft 3 sticks'), v.progress.subgoals.map(s => s.task).join(', '));
+            assert.ok(!v.progress.subgoals.some(s => /^Craft 3 sticks?$/.test(s.task)), v.progress.subgoals.map(s => s.task).join(', '));
         }
     });
     it('the same stick need, trusted as the task\'s own, decomposes into Craft 3 sticks and then cycles', () => {
@@ -116,12 +116,12 @@ describe('fix85 (C): a nested need stays on the nested frame', () => {
         v.skills = [{ name: 'craftSticks', task: 'Craft 3 sticks', code: 'async function craftSticks(bot) { return true; }', effects: ['stick'], consumes: { oak_planks: 2 }, demoted: false }];
         const stolen = [{ item: 'stick', count: 3, reason: 'ingredients', source: 'reported' }];
         assert.strictEqual(v._chainNeeds('Collect 4 oak_planks', stolen, v.observe()), true);
-        assert.ok(v.progress.subgoals.some(s => s.task === 'Craft 3 sticks'));
+        assert.ok(v.progress.subgoals.some(s => s.task === 'Craft 3 stick'));   // fix232: the canonical game-data goal
         v.progress.subgoals = [];
-        v._curSub = { task: 'Craft 3 sticks', chain: ['oak_planks'], depth: 1 };
+        v._curSub = { task: 'Craft 3 stick', chain: ['oak_planks'], depth: 1 };
         assert.throws(
-            () => v._chainNeeds('Craft 3 sticks', [{ item: 'oak_planks', count: 2, reason: 'ingredients', source: 'reported' }], v.observe()),
-            /\[fix81\] LOUD: subgoal cycle oak_planks -> stick -> oak_planks \(need of "Craft 3 sticks"\)/,
+            () => v._chainNeeds('Craft 3 stick', [{ item: 'oak_planks', count: 2, reason: 'ingredients', source: 'reported' }], v.observe()),
+            /\[fix81\] LOUD: subgoal cycle oak_planks -> stick -> oak_planks \(need of "Craft 3 stick"\)/,
         );
     });
     it('a slot need on the root frame is still a slot need (fix84)', () => {
