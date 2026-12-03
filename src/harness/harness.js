@@ -113,6 +113,7 @@ export class Harness {
             if (d <= 32 && (!ents.has(e.name) || d < ents.get(e.name))) ents.set(e.name, d);
         }
         const within = (name, rad) => { const v = blocks.get(name); return !!v && v.d2 <= rad * rad; };
+        const withinFamily = (name, rad) => { for (const n of familyOf(name, blocks)) if (within(n, rad)) return true; return false; };
         return {
             inv: world.getInventoryCounts(bot),
             pos: here.clone(),
@@ -125,7 +126,7 @@ export class Harness {
             known: (b) => !!mem.knownBlock(b, here, 256, dim),
             stationNear: (name) => within(name, 12),
             entityNear: (name) => ents.has(name),
-            sees: (kind, target) => kind === 'entity' ? ents.has(target) : within(target, 48),
+            sees: (kind, target) => kind === 'entity' ? ents.has(target) : withinFamily(target, 48),
         };
     }
 
@@ -250,19 +251,20 @@ export class Harness {
         const learnable = !['shelter', 'retreat'].includes(step.action);
         if (learnable) this.mem.record(step.action, target, v.verdict, secs);
         const out = String(run.message || '').replace(/\s+/g, ' ').slice(-240);
-        console.log(`[harness] VERIFY ${label}: ${v.verdict}${v.failure ? ' ' + v.failure : ''} gained ${v.gained} in ${secs.toFixed(1)}s; p=${this.mem.successRate(step.action, target).toFixed(2)}; ${detail}`);
+        console.log(`[harness] VERIFY ${label}: ${v.verdict}${v.failure ? ' ' + v.failure : ''}${run.interrupted && run.interruptedBy ? ' by ' + String(run.interruptedBy.by || run.interruptedBy.kind || run.interruptedBy) : ''} gained ${v.gained} in ${secs.toFixed(1)}s; p=${this.mem.successRate(step.action, target).toFixed(2)}; ${detail}`);
         this.mem.logEvent('actions', { goal: goal.key, action: step.action, target, verdict: v.verdict, failure: v.failure, gained: v.gained, secs: Math.round(secs), pos: fmtPos(state.pos), detail, out });
         const sk = `${goal.key}|${label}`;
         if (v.verdict === 'TRUE') {
             this.consecutive.delete(sk);
             this.goalFails.delete(goal.key);
             this.trace.push(step);
-        } else if (v.verdict === 'FALSE') {
+        } else {
+            // FALSE and UNKNOWN both count toward breaking a retry loop; only FALSE is learned (stats above).
             const n = (this.consecutive.get(sk) || 0) + 1;
             this.consecutive.set(sk, n);
-            this.mem.logEvent('failures', { goal: goal.key, action: step.action, target, failure: v.failure, pos: fmtPos(state.pos), detail, out });
+            this.mem.logEvent('failures', { goal: goal.key, action: step.action, target, verdict: v.verdict, failure: v.failure, by: run.interruptedBy ? String(run.interruptedBy.by || run.interruptedBy.kind || run.interruptedBy) : null, pos: fmtPos(state.pos), detail, out });
             if (step.action === 'collect' && v.failure === 'NO_TARGET') this.mem.forgetBlockNear(step.block, state.pos, 48);
-            if (n >= 2) {
+            if (n >= (v.verdict === 'UNKNOWN' ? 3 : 2)) {
                 // Two verified failures of the same step: ban that edge for 10 min so the planner routes around it.
                 const banKind = step.action === 'collect' ? 'collect' : step.action;
                 const banTarget = step.action === 'collect' ? step.block : (step.entity || step.item || step.target);
@@ -317,5 +319,13 @@ export function stepLabel(step) {
         case 'tossJunk': return `toss ${step.count} ${step.item}`;
         default: return `${step.action} ${step.target || ''}`.trim();
     }
+}
+// Blocks that satisfy a find for `name`: any log for a log (the planner replans to the species found), and the
+// deepslate/stone variant of an ore.
+export function familyOf(name, blocks) {
+    if (/_log$/.test(name)) return [...blocks.keys()].filter(n => /_log$/.test(n) && !/^stripped_/.test(n));
+    const base = name.replace(/^deepslate_/, '');
+    if (/_ore$/.test(base)) return [base, 'deepslate_' + base];
+    return [name];
 }
 function fmtPos(p) { return p ? `${Math.floor(p.x)},${Math.floor(p.y)},${Math.floor(p.z)}` : null; }

@@ -22,3 +22,11 @@ test('harness perception: one raw-state scan finds the nearest block of each nam
     assert.ok(!m.has('air'));
     assert.equal(calls, 49 * 49 * 25);
 });
+
+test('harness find family: any log satisfies a log find; ore matches its deepslate variant', async () => {
+    const { familyOf } = await import('../src/harness/harness.js');
+    const m = new Map([['birch_log', {}], ['stripped_oak_log', {}], ['stone', {}]]);
+    assert.deepEqual(familyOf('spruce_log', m), ['birch_log']);
+    assert.deepEqual(familyOf('iron_ore', m), ['iron_ore', 'deepslate_iron_ore']);
+    assert.deepEqual(familyOf('cow', m), ['cow']);
+});

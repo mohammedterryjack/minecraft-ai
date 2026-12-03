@@ -36,6 +36,7 @@ async function exploreHop(bot, mem, hop = 40) {
 }
 
 import { scanNearby } from './perception.js';
+import { familyOf } from './harness.js';
 
 export async function actFind(bot, step, mem) {
     const isEntity = step.kind === 'entity';
@@ -43,7 +44,8 @@ export async function actFind(bot, step, mem) {
     const seenAsync = async () => {
         if (isEntity) return nearestEntity(bot, step.target, 32);
         const m = await scanNearby(bot, { r: 24, dy: 12 });
-        lastSeen = m.get(step.target) || null;
+        lastSeen = null;
+        for (const n of familyOf(step.target, m)) { const v = m.get(n); if (v && (!lastSeen || v.d2 < lastSeen.d2)) lastSeen = v; }
         if (lastSeen) mem.rememberBlock(step.target, lastSeen.pos);
         return lastSeen;
     };

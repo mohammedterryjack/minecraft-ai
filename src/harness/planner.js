@@ -112,8 +112,9 @@ export class Planner {
     }
 
     _mineOption(item, deficit, sim0, stack, depth) {
-        // A crafted block (crafting_table, planks, diamond_block) is only a source when one is actually in sight.
-        const blocks = this.ctx.gd.sourceBlocks(item).filter(b => !this.ctx.banned('collect', b) && (this.ctx.gd.recipesFor(b).length === 0 || this.ctx.present(b)));
+                // A crafted block (planks, crafting_table, diamond_block) is never a source: in the world those are builds
+        // (village houses, our own table); live 21:55 the bot tried to strip village planks instead of chopping a tree.
+        const blocks = this.ctx.gd.sourceBlocks(item).filter(b => !this.ctx.banned('collect', b) && this.ctx.gd.recipesFor(b).length === 0);
         if (blocks.length === 0) return null;
         // Self-dropping blocks first (oak_log -> oak_log), then present ones; others (ores) after.
         let best = null;
