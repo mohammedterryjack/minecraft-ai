@@ -7383,6 +7383,11 @@ Use only c; no other globals.`;
     async _decompose(task, reason) {
         const d = (this.progress.decomposed ||= {}), q = (this.progress.subgoals ||= []);
         const depth = (this._curSub?.task === task ? this._curSub.depth : 0);
+        // fix237: a decomposed prerequisite's retry entry keeps the need it was planned for (fix236 plan, fix83 atLeast),
+        //         so it and the subgoals in front of it are still re-planned from the state they are popped in. Without
+        //         them the retry was a plain goal forever (live: "approach iron_golem" outlived the iron_pickaxe plan).
+        const kept = {};
+        if (this._curSub?.task === task) for (const k of ['plan', 'atLeast']) if (this._curSub[k]) kept[k] = this._curSub[k];
         if (q.some(s => s && s.parent === task)) { console.log(`[psn] decompose skipped for "${task}": its subgoals are still queued`); return false; }
         // fix176: a goal must not ping-pong through decomposition forever. Voyager records a
         // failed task and lets the curriculum move to the next frontier task (Wang et al. 2023,
@@ -7476,7 +7481,7 @@ Use only c; no other globals.`;
             }
             this._noteEdgePlanTasks([task, ...subs]);   // fix205: game-data decompose must register its producer edges or their failures count nowhere
             d[task] = { subs, skills: [], at: Date.now(), retries: priorRetries + 1, reason: `game data ${pre.how}: ${pre.task}` };
-            q.unshift(...subs.map(t => ({ task: t, parent: task, depth: depth + 1 })), { task, retry: true, depth });
+            q.unshift(...subs.map(t => ({ task: t, parent: task, depth: depth + 1 })), { task, retry: true, depth, ...kept });
             this._saveProgress();
             // fix174: decomposition found a plan to run, so the goal is executable again: it may
             // reserve scarce items once more.
@@ -7505,7 +7510,7 @@ Reply ONLY with JSON: {"subgoals": ["...", "..."]}`;
         }
         if (subs.length < 2) { console.log(`[psn] decompose FAILED for "${task}": model gave ${subs.length} valid subgoal(s)`); d[task] = { subs, skills: [], at: Date.now(), retries: priorRetries + 1, reason: String(reason) }; this._saveProgress(); return false; }
         d[task] = { subs, skills: [], at: Date.now(), retries: priorRetries + 1, reason: String(reason) };
-        q.unshift(...subs.map(t => ({ task: t, parent: task, depth: depth + 1 })), { task, retry: true, depth });
+        q.unshift(...subs.map(t => ({ task: t, parent: task, depth: depth + 1 })), { task, retry: true, depth, ...kept });
         this._saveProgress();
         console.log(`[psn] DECOMPOSE "${task}" (${String(reason).slice(0, 120)}) -> ${subs.map((t, i) => `${i + 1}) ${t}`).join(' ')}; then retry the parent with the learned skills`);
         return true;
@@ -7534,6 +7539,13 @@ Reply ONLY with JSON: {"subgoals": ["...", "..."]}`;
         const { for: goalTask, need, below } = it.plan;
         if (typeof goalTask !== 'string' || !need || !Array.isArray(below)) throw new Error(`[fix236] malformed subgoal plan: ${JSON.stringify(it.plan)}`);
         if (need.reason === 'slot') return null;   // a slot action is not a planner answer (fix84)
+        // fix237: a need's count is a shortfall against what was held when it was planned (fix83), so re-planning that count
+        //         from today's inventory asks for it again even when it is now held; the entry's atLeast is the absolute target
+        if (it.atLeast) {
+            const inv = state.inventory;
+            const held = Object.hasOwn(inv, it.atLeast.item) ? inv[it.atLeast.item] : 0;
+            if (held >= it.atLeast.count) return `its need (${it.atLeast.count} ${it.atLeast.item} held) is met in the current state`;
+        }
         const goal = this._resolveGoal(goalTask);
         let now;
         try {
@@ -7546,6 +7558,28 @@ Reply ONLY with JSON: {"subgoals": ["...", "..."]}`;
             throw err;
         }
         return now === it.task ? null : `the planner now serves this need of "${goalTask}" with "${now}"`;
+    }
+    // fix237: the queue is a depth-first stack: a decomposition puts its subgoals (depth d+1) in front of the goal's own
+    //         retry entry (depth d), so the entry a head serves is the first entry behind it at a smaller depth, and so on
+    //         down to depth 0. fix236 re-plans an entry only when it is the head, but its subtree sits in front of it: live
+    //         3 Dec 19:10, "Kill 1 pig" and "Kill 2 iron_golem" (stale: no recorded need) were behind seven free-text
+    //         subgoals made for them ("approach pig", "Construct a temporary vertical enclosure ...", "Escape underground
+    //         ..."), each a code-model task of minutes, so the dead plans kept running until the queue reached them. Work
+    //         for a plan the planner no longer gives is not needed: a head whose ancestor is stale by the fix236 re-plan
+    //         is stale. Only that re-plan cascades; a backed-off parent retry still keeps its children (fix91).
+    //         Returns the reason, or null.
+    _staleAncestor(q, state) {
+        let depth = q[0].depth;
+        if (!Number.isInteger(depth) || depth < 0) throw new Error(`[fix237] subgoal "${q[0].task}" has no depth: ${JSON.stringify(q[0])}`);
+        for (let j = 1; j < q.length && depth > 0; j++) {
+            const e = q[j];
+            if (!Number.isInteger(e.depth) || e.depth < 0) throw new Error(`[fix237] subgoal "${e.task}" has no depth: ${JSON.stringify(e)}`);
+            if (e.depth >= depth) continue;
+            depth = e.depth;
+            const why = this._replannedSubgoal(e, state);
+            if (why !== null) return `it serves "${e.task}", which is stale: ${why}`;
+        }
+        return null;
     }
     _staleSubgoal(it, state) {
         if (it === null || typeof it !== 'object') throw new Error(`[fix91] subgoal entry must be an object, got ${JSON.stringify(it)}`);
@@ -7627,7 +7661,7 @@ Reply ONLY with JSON: {"subgoals": ["...", "..."]}`;
         if (!Array.isArray(q)) throw new Error(`[fix91] progress.subgoals must be an array, got ${typeof q}`);
         while (q.length > 0) {
             const it = q[0];
-            const why = this._staleSubgoal(it, state);
+            const why = this._staleSubgoal(it, state) ?? this._staleAncestor(q, state);
             if (why !== null) {
                 this._dropSubgoal(it, why);
                 continue;
