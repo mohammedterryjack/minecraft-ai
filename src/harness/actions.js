@@ -87,6 +87,13 @@ export async function actCollect(bot, step, gd) {
     // A chance drop (gravel -> flint) is collected by digging the block itself, enough times to expect the count.
     // Always the block the planner chose (exact variant, e.g. deepslate_coal_ore), never the item name.
     const target = step.block;
+    // The planned tool can break mid-plan: no harvest tool held -> fail fast and typed (re-plan crafts a new one)
+    // instead of calling into collectBlock's tool search.
+    const tools = gd.harvestTools ? gd.harvestTools(target) : null;
+    if (tools && tools.length) {
+        const held = new Set(bot.inventory.items().map(i => i.name));
+        if (!tools.some(t => held.has(t))) return { detail: `TOOL_TIER: no harvest tool for ${target} (needs one of ${tools.slice(0, 3).join(', ')})` };
+    }
     let n = step.chance ? Math.ceil(step.count / step.chance) + 1 : step.count;
     if (/_log$/.test(step.item)) n = Math.max(n, 3);   // logs: collect a few at once (each tree trip is costly)
     if (step.item === 'cobblestone') n = Math.max(n, 3);
@@ -131,8 +138,18 @@ export async function actTossJunk(bot, step) {
     const res = [];
     for (const i of items) { res.push(`${i.item}:${await skills.discard(bot, i.item, i.count)}`); if (bot.interrupt_code) break; }
     // Walk away from the pile before the 2 s pickup delay ends, so it is not re-collected.
-    const moved = await walkAway(bot, 10).catch(() => false);
+    const moved = await bounded(bot, walkAway(bot, 10), 15000);
     return { detail: `discard ${res.join(' ')}; walked away ${moved}` };
+}
+
+// Bound a movement so a helper move (walk away, item pickup) cannot eat the whole action budget (live 23:35: a
+// walk-away hung 90 s until the action timeout).
+export async function bounded(bot, promise, ms) {
+    let t = null;
+    const r = await Promise.race([promise.catch(() => false), new Promise(res => { t = setTimeout(() => res('timeout'), ms); })]);
+    clearTimeout(t);
+    if (r === 'timeout') { try { bot.pathfinder && bot.pathfinder.stop(); } catch (e) {} }
+    return r;
 }
 
 async function walkAway(bot, dist) {
@@ -165,7 +182,7 @@ export async function pickupUseful(bot, want = null) {
             return d && d.name && (d.name === want || !isJunk(d.name));
         })());
         if (!e) break;
-        await skills.goToGoal(bot, new pf.goals.GoalNear(e.position.x, e.position.y, e.position.z, 0.5)).catch(() => false);
+        await bounded(bot, skills.goToGoal(bot, new pf.goals.GoalNear(e.position.x, e.position.y, e.position.z, 0.5)), 6000);
         await new Promise(r => setTimeout(r, 250));
         got++;
         if (bot.interrupt_code) break;
