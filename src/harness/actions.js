@@ -38,7 +38,10 @@ async function exploreHop(bot, mem, hop = 40) {
 import { scanNearby } from './perception.js';
 import { familyOf } from './harness.js';
 
+const dimOf = (bot) => String(bot.game && bot.game.dimension || 'overworld').replace('minecraft:', '');
+
 export async function actFind(bot, step, mem) {
+    const dim = dimOf(bot);
     const isEntity = step.kind === 'entity';
     let lastSeen = null;
     const seenAsync = async () => {
@@ -46,7 +49,7 @@ export async function actFind(bot, step, mem) {
         const m = await scanNearby(bot, { r: 24, dy: 12 });
         lastSeen = null;
         for (const n of familyOf(step.target, m)) { const v = m.get(n); if (v && (!lastSeen || v.d2 < lastSeen.d2)) lastSeen = v; }
-        if (lastSeen) mem.rememberBlock(step.target, lastSeen.pos);
+        if (lastSeen) mem.rememberBlock(step.target, lastSeen.pos, dim);
         return lastSeen;
     };
     if (await seenAsync()) return { detail: 'already in sight' };
@@ -56,13 +59,13 @@ export async function actFind(bot, step, mem) {
         if (await seenAsync()) return { detail: 'found after surfacing' };
     }
     if (!isEntity) {
-        const known = mem.knownBlock(step.target, bot.entity.position, 256);
+        const known = mem.knownBlock(step.target, bot.entity.position, 256, dim);
         if (known) {
             await skills.goToGoal(bot, new pf.goals.GoalNear(known.x, known.y, known.z, 3));
             if (await seenAsync()) return { detail: `went to remembered ${step.target} at ${known.x},${known.y},${known.z}` };
             mem.forgetBlockNear(step.target, known);   // verified empty visit -> depleted
         }
-        const oreY = ORE_Y[step.target];
+        const oreY = dim === 'overworld' ? ORE_Y[step.target] : undefined;
         if (oreY !== undefined && bot.entity.position.y > oreY + 4) {
             for (let i = 0; i < 6 && !(await seenAsync()) && bot.entity.position.y > oreY; i++) {
                 const ok = await skills.digDown(bot, 8);
@@ -72,8 +75,9 @@ export async function actFind(bot, step, mem) {
             if (await seenAsync()) return { detail: `dug down to y ${Math.floor(bot.entity.position.y)}` };
         }
     }
+    // Fan out with growing hops (40, 60, 80, 100) so a blocked or barren direction does not end the search early.
     for (let i = 0; i < 4 && !(await seenAsync()); i++) {
-        await exploreHop(bot, mem);
+        await exploreHop(bot, mem, 40 + 20 * i).catch(() => false);
         if (bot.interrupt_code) break;
     }
     return { detail: (await seenAsync()) ? 'found' : 'not found after exploring' };

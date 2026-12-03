@@ -68,3 +68,11 @@ test('harness junk policy: tools, fuel, food and ore are kept; the largest other
     assert.deepEqual(junkToToss({ cobblestone: 100, oak_log: 9 }), { item: 'cobblestone', count: 36 });
     assert.equal(junkToToss({ iron_pickaxe: 1, bread: 3 }), null);
 });
+
+test('harness verify: shelter verdict follows shelterNow and health', async () => {
+    const { verify } = await import('../src/harness/verify.js');
+    const b = { inv: {}, health: 20 }, a = { inv: {}, health: 20 };
+    assert.equal(verify({ action: 'shelter' }, b, a, { output: 'shelterNow -> true' }).verdict, 'TRUE');
+    assert.equal(verify({ action: 'shelter' }, b, a, { output: 'shelterNow -> false' }).verdict, 'FALSE');
+    assert.equal(verify({ action: 'shelter' }, b, { inv: {}, health: 12 }, { output: 'shelterNow -> true' }).verdict, 'FALSE');
+});

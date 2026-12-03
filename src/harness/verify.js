@@ -34,8 +34,11 @@ export function verify(step, before, after, run) {
             ok = after.food > before.food || gain(step.item) < 0; break;
         case 'tossJunk':
             ok = gain(step.item) < 0; break;
-        case 'shelter': case 'retreat':
-            ok = true; break;   // reflex-type actions: effect is safety, never learned from
+        case 'shelter':
+            // shelterNow reports whether it enclosed the bot; a false return or lost health is a real failure.
+            ok = !/shelterNow -> false/.test((run && run.output) || '') && after.health >= before.health; break;
+        case 'retreat':
+            ok = true; break;   // reflex: the effect is distance from danger, not learned from
         default:
             return { verdict: 'UNKNOWN', failure: 'PRIMITIVE_ERROR', gained: 0 };
     }
