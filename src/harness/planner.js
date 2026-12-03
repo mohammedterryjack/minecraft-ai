@@ -120,7 +120,7 @@ export class Planner {
         let best = null;
         const ordered = blocks.map(b => ({ b, present: this.ctx.present(b), known: this.ctx.known(b) }))
             .sort((x, y) => (y.present - x.present) || (y.known - x.known) || ((x.b === item ? 0 : 1) - (y.b === item ? 0 : 1)) || x.b.localeCompare(y.b));
-        for (const { b, present, known } of ordered.slice(0, 4)) {
+        for (const { b, present, known } of ordered.filter(o => o.present || !this.ctx.banned('find', o.b)).slice(0, 4)) {
             const sim = { ...sim0 };
             const tool = this._toolFor(b, sim, stack, depth);
             if (!tool) continue;
@@ -187,7 +187,7 @@ export class Planner {
     }
 
     _killOption(item, deficit, sim0, stack, depth) {
-        const ents = this.ctx.gd.entitySources(item).filter(e => !NO_KILL.has(e) && !this.ctx.banned('kill', e));
+        const ents = this.ctx.gd.entitySources(item).filter(e => !NO_KILL.has(e) && !this.ctx.banned('kill', e) && (this.ctx.entityNear(e) || !this.ctx.banned('find', e)));
         if (!ents.length) return null;
         let best = null;
         for (const e of ents) {

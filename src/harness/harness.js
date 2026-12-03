@@ -24,6 +24,8 @@ export function travelSpecial(from, to) {
     return null;
 }
 
+const MIN_STEP_MS = 1500;
+
 const SPECIALS = {
     build_nether_portal: { fn: buildNetherPortal, min: 6 },
     enter_nether: { fn: (bot, mem) => usePortal(bot, mem, 'nether_portal'), min: 3 },
@@ -133,10 +135,15 @@ export class Harness {
             bot.on('entityDead', (e) => { if (e && e.name === 'ender_dragon') { this.mem.data.dragonDead = new Date().toISOString(); this.mem.save(); console.log('[harness] MILESTONE ender_dragon killed'); } });
         }
         this.running = true;
+        const t0 = Date.now();
         this.step().catch(e => {
             console.error(`!!! [harness] step error: ${e && e.stack ? e.stack : e}`);
             this.mem.logEvent('errors', { error: String(e && e.message || e) });
-        }).finally(() => { this.running = false; });
+        }).finally(() => {
+            this.running = false;
+            // Instant steps (no-op finds, failed plans) must not spin: at most ~1 step/s (live 22:35: 30 steps/s).
+            if (Date.now() - t0 < MIN_STEP_MS && !this.opts.noThrottle) this.idleUntil = Math.max(this.idleUntil || 0, t0 + MIN_STEP_MS);
+        });
     }
 
     // ---- perception -------------------------------------------------------------------------------------------
@@ -170,7 +177,9 @@ export class Harness {
             known: (b) => !!mem.knownBlock(b, here, 256, dim),
             stationNear: (name) => within(name, 12),
             entityNear: (name) => ents.has(name),
-            sees: (kind, target) => kind === 'entity' ? ents.has(target) : withinFamily(target, 48),
+            // Logs: any species counts (the planner re-picks the species in sight). Everything else: the exact block the
+            // planner asked for, else find says TRUE while the planner still lacks it (live 22:35: find deepslate_coal_ore loop).
+            sees: (kind, target) => kind === 'entity' ? ents.has(target) : (/_log$/.test(target) ? withinFamily(target, 48) : within(target, 48)),
         };
         st.specialDone = (name) => !!(SPECIAL_DONE[name] && SPECIAL_DONE[name](st, mem));
         st.everDone = (key) => !!(mem.data.done && mem.data.done[key]);
@@ -215,7 +224,8 @@ export class Harness {
                 return { step: { action: 'shelter', target: 'night' }, why: `night (time ${state.time})` };
             }
         }
-        if (state.emptySlots <= 2) {
+        if (state.emptySlots <= 2 || this.forceToss) {
+            this.forceToss = false;
             const junk = junkToToss(state.inv);
             if (junk) return { step: { action: 'tossJunk', item: junk.item, count: junk.count, target: junk.item }, why: `inventory nearly full (${state.emptySlots} free)` };
         }
@@ -305,6 +315,17 @@ export class Harness {
         console.log(`[harness] VERIFY ${label}: ${v.verdict}${v.failure ? ' ' + v.failure : ''}${run.interrupted && run.interruptedBy ? ' by ' + String(run.interruptedBy.by || run.interruptedBy.kind || run.interruptedBy) : ''} gained ${v.gained} in ${secs.toFixed(1)}s; p=${this.mem.successRate(step.action, target).toFixed(2)}; ${detail}`);
         this.mem.logEvent('actions', { goal: goal.key, action: step.action, target, verdict: v.verdict, failure: v.failure, gained: v.gained, secs: Math.round(secs), pos: fmtPos(state.pos), detail, out });
         const sk = `${goal.key}|${label}`;
+        if (v.verdict === 'TRUE' && step.action === 'find') {
+            // A find that keeps succeeding while the plan never advances is a loop: ban that find after 3 in a row.
+            const n = this.findRepeat && this.findRepeat.sk === sk ? this.findRepeat.n + 1 : 1;
+            this.findRepeat = { sk, n };
+            if (n >= 3) {
+                this.bans.set(`find:${step.target}`, Date.now() + BAN_MS); this.findRepeat = null;
+                console.log(`[harness] ${label} succeeded ${n}x with no progress; edge find:${step.target} banned 10 min`);
+                this.mem.logEvent('failures', { goal: goal.key, action: 'find', target: step.target, verdict: 'LOOP', failure: 'NO_PROGRESS', pos: fmtPos(state.pos) });
+            }
+        } else if (v.verdict === 'TRUE') this.findRepeat = null;
+        if (v.failure === 'INVENTORY_FULL') this.forceToss = true;
         if (v.verdict === 'TRUE') {
             this.consecutive.delete(sk);
             this.goalFails.delete(goal.key);
