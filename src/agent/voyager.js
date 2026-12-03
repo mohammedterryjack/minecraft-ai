@@ -5612,6 +5612,27 @@ Use only c; no other globals.`;
     // fix92: the slot need that actually blocked this run. A root-reported need wins (fix85). Otherwise the deepest
     // failure that propagated to the root (the same parent walk as blame), then the first slot need on that path.
     // A nested need whose caller succeeded is that call's, and is not promoted.
+    // fix240: a slot need reported anywhere in a failed run whose item still does not fit the live inventory. A caller
+    //         that swallows the failed pickup (returns normally) hides it from the propagation walk above, but the item
+    //         was not gained and the next run hits the same full inventory (live 3 Dec 19:12 GMT: "no free slot for 1
+    //         coal" inside the torch skill, then "missing charcoal", four attempts, no free-space step). Freeing space is
+    //         a precondition of running it again, whichever frame noticed. The deepest such frame, last written, wins.
+    _unfitSlotNeed(trace) {
+        if (!Array.isArray(trace)) return null;
+        const bot = this.agent.bot;
+        let best = null;
+        for (const r of trace) {
+            if (!Object.hasOwn(r, 'reportedNeed') || !r.reportedNeed || r.reportedNeed.reason !== 'slot') continue;
+            const n = r.reportedNeed;
+            if (typeof n.item !== 'string' || !Number.isInteger(n.count)) throw new Error(`[fix240] slot need is malformed: ${JSON.stringify(n)}`);
+            if (typeof r.name !== 'string' || r.name.length === 0) throw new Error('[fix240] slot frame has no name');
+            if (typeof r.depth !== 'number') throw new Error(`[fix240] trace frame ${JSON.stringify(r.name)} has no numeric depth`);
+            const slots = emptySlotsToFit(bot.registry, stackableCounts(bot), n.item, n.count);
+            if (slots < 1) continue;
+            if (best === null || r.depth >= best.depth) best = { item: n.item, count: n.count, owner: r.name, depth: r.depth, slots };
+        }
+        return best;
+    }
     _blockingSlotNeed(trace) {
         if (!Array.isArray(trace) || trace.length === 0) return null;
         const roots = trace.filter(r => r.parent < 0 && Object.hasOwn(r, 'reportedNeed'));
@@ -5686,6 +5707,13 @@ Use only c; no other globals.`;
             if (slot !== null) {
                 const need = this._checkNeed({ item: slot.item, count: slot.count, reason: 'slot' }, `reported by ${slot.owner}`);
                 need.owner = slot.owner;
+                return [need];
+            }
+            const unfit = this._unfitSlotNeed(trace);
+            if (unfit !== null) {
+                const need = this._checkNeed({ item: unfit.item, count: unfit.count, reason: 'slot' }, `reported by ${unfit.owner}`);
+                need.owner = unfit.owner;
+                console.log(`[fix240] "${task}": ${unfit.owner} could not hold ${unfit.count} ${unfit.item} during the run and the inventory still cannot (${unfit.slots} slot(s) short); slot need chained`);
                 return [need];
             }
             const nested = trace.filter(r => Object.hasOwn(r, 'reportedNeed'));
