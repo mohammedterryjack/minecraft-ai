@@ -5859,8 +5859,11 @@ Use only c; no other globals.`;
             const picked = this._resolveChainedNeed(n, inv, state, goal, task);
             // fix141: a failed "approach <mob>" whose search re-stamped the same approach need must not chain
             //        itself (fix81 would throw the cycle); the miss is recorded and the task just fails.
-            if (goal.kind === 'approach' && n.reason === 'approach' && !Object.hasOwn(picked, 'anyOf') && picked.item === goal.item) {
-                console.error(`!!! [fix141] LOUD: "${task}" is already the approach for ${picked.item}; the miss is recorded, not re-chained`);
+            // fix242: the same holds for "reach <block>": findBlock (fix233) reports a reach need for the block it searched,
+            //        and chaining it made "reach wheat" its own subgoal (fix81 cycle throw, live 3 Dec 19:58 GMT).
+            const selfSearch = (goal.kind === 'approach' && n.reason === 'approach') || (goal.kind === 'reach' && n.reason === 'reach');
+            if (selfSearch && !Object.hasOwn(picked, 'anyOf') && picked.item === goal.item) {
+                console.error(`!!! [fix141] LOUD: "${task}" is already the ${goal.kind} for ${picked.item}; the miss is recorded, not re-chained`);
                 continue;
             }
             // fix84: a slot need names the drop that will not fit. That item IS the collect goal, and expanding it
