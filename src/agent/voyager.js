@@ -5935,7 +5935,7 @@ Use only c; no other globals.`;
             const t = target(sb.need, sb.task);
             if (t !== null) entry.atLeast = t;
             return entry;
-        }), { task, retry: true, prereq: true, depth, chain: retryChain, ...(cur !== null && cur.plan ? { plan: cur.plan } : {}) });
+        }), { task, retry: true, prereq: true, depth, chain: retryChain, plan: cur !== null && cur.plan ? cur.plan : null });   // fix245: null = serves no recorded need of another goal
         // fix47's curriculum blockers, now from the structured needs (was the "Cannot break X" critic text); fix83: resolved once
         //        the bot HOLDS what the goal needs (held at the failure + shortfall), not once it holds the shortfall.
         //        fix84: a slot's count is how many more will not fit, not an absolute stack to hold.
@@ -7566,6 +7566,9 @@ Reply ONLY with JSON: {"subgoals": ["...", "..."]}`;
     //         Returns the reason it is stale, or null.
     _replannedSubgoal(it, state) {
         const backchained = Array.isArray(it.chain) && it.depth > 0 && (it.retry !== true || it.prereq === true);
+        // fix245: plan null is recorded "this goal serves no need of another goal" (a root or model subgoal that chained its own
+        //         needs): nothing to re-derive. Only a missing plan (written before fix236) is a legacy prerequisite.
+        if (it.plan === null) return null;
         if (!it.plan) return backchained ? 'a prerequisite with no recorded need cannot be re-derived from the current state' : null;
         const { for: goalTask, need, below } = it.plan;
         if (typeof goalTask !== 'string' || !need || !Array.isArray(below)) throw new Error(`[fix236] malformed subgoal plan: ${JSON.stringify(it.plan)}`);
@@ -9738,14 +9741,20 @@ ${lastCode ? `--- your previous code ---\n${lastCode}\n` : ''}${feedback ? `--- 
             if (invalid !== null && /^inventory cannot hold /.test(invalid)) {
                 // fix126: a physical-capacity rejection is not that bug — the inventory filled between
                 // enqueue and take (live 16 Nov 12:26 GMT: "Obtain 1 cod" vs room for 0, repeated every
-                // step). fix120's reason already names the fix ("free space first"); act on it: put a
-                // space-maker task at the head and the taken subgoal right behind it.
-                const SPACE_TASK = 'Free up inventory space';
-                const q = Array.isArray(this.progress.subgoals) ? this.progress.subgoals : (this.progress.subgoals = []);
-                let at = q.findIndex((s) => s && s.task === SPACE_TASK);
-                if (at === -1) { q.unshift({ task: SPACE_TASK, depth: 0 }); at = 0; console.log(`[fix126] "${task}" needs inventory space (${invalid}); queued "${SPACE_TASK}" ahead of it`); }
-                else console.log(`[fix126] "${task}" still cannot fit and "${SPACE_TASK}" is already queued; re-queueing behind it`);
-                q.splice(at + 1, 0, this._curSub ?? { task, depth: 0 });
+                // step). fix120's reason already names the fix ("free space first"); act on it.
+                // fix245: as the structured slot need of this goal (fix92 _slotAction: the capacity plan tosses what no
+                //         learned spend, goal ingredient or tool reserves, sized to the slots this goal needs), not the
+                //         free-text "Free up inventory space". That open goal was served by a learned skill whose post is
+                //         "one more free slot"; it passed while freeing one dirt slot, the goal still did not fit, and the
+                //         pair repeated (live 3 Dec 19:49-20:25 GMT: 18 passes, 1 granite / 3 wheat / 5 spruce_log never fit).
+                const g = this._resolveGoal(task);
+                if (g.kind !== 'item') throw new Error(`[fix245] capacity rejection of a non-item goal "${task}" (${g.kind})`);
+                const seen = this.observe();
+                const need = this._checkNeed({ item: g.item, count: g.count, reason: 'slot' }, 'inventory capacity (fix120)');
+                need.owner = task;
+                console.log(`[fix245] "${task}" needs inventory space (${invalid}); chaining its slot need`);
+                const chained = await this._withChosenSearches(seen, () => this._chainNeeds(this._chainOwner(task), [need], seen));
+                if (chained !== true) throw new Error(`[fix245] LOUD: slot need of "${task}" did not chain a space-making step`);
                 this._saveProgress();
                 return;
             }
