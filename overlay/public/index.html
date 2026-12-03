@@ -16,8 +16,8 @@ h4{margin:6px 0 3px;font-size:11px;letter-spacing:.06em;text-transform:uppercase
 <h4>Doing</h4><div id="act"></div>
 <h4>Holding</h4><div id="held"></div><h4>Inventory</h4><div class="grid" id="inv"></div></div>
 <div class="p" id="tr"><h4>Task</h4><div id="task"></div>
-<h4>PSN milestone</h4><div id="ms"></div><h4>Last critic</h4><div id="critic"></div>
-<h4>Skills</h4><div id="sk"></div><h4>Results</h4><div id="res"></div>
+<h4>Goal → plan</h4><div id="ms"></div><h4>Last verdict</h4><div id="critic"></div>
+<h4 id="skh">Skills</h4><div id="sk"></div><h4>Results</h4><div id="res"></div>
 <h4>Deaths</h4><div class="mut" id="deaths"></div><div class="mut" id="model" style="margin-top:6px"></div></div>
 <div class="p feed" id="bl"></div>
 <script src="/socket.io/socket.io.js"></script><script>
@@ -39,7 +39,9 @@ function render(S){const st=S.state,g=st?.gameplay;
  $('task').textContent=S.task||'—';
  $('ms').innerHTML=S.milestone?`<b>${esc(pretty(S.milestone.name))}</b> <span class=mut>→ ${esc(S.milestone.next)}</span><br><span class=mut>reached: ${S.milestonesReached.map(pretty).join(', ')||'—'}</span>`:'—';
  $('critic').innerHTML=S.critic?`<span class="${S.critic.ok?'ok':'bad'}">${S.critic.ok?'✔ success':'✘ fail'}</span> <span class=mut>(try ${S.critic.attempt}) ${esc(S.critic.text.slice(0,110))}</span>`:'—';
- $('sk').innerHTML=`${S.skills.count??'?'} in library<br><span class=mut>new: ${S.skills.recent.slice(-3).join(', ')||'—'}</span>`+(S.gate.length?`<br><span class=mut>gate: ${S.gate.slice(-2).map(x=>esc(x.op+' '+x.text.split(/[ (]/)[x.op==='MERGE'?1:0])).join(' · ')}</span>`:'');
+ if(S.harness){const H=S.harness;$('skh').textContent='Learned (verified)';
+  $('sk').innerHTML=(H.stats||[]).map(x=>`<div class=row><span>${esc(pretty(x.k.replace(':',' ')))}</span><span class="${x.p>=.5?'ok':'bad'}">${Math.round(x.p*100)}% <span class=mut>n${x.n}</span></span></div>`).join('')+`<span class=mut>places remembered: ${H.places} · milestones: ${H.milestones.length}</span>`;}
+ else $('sk').innerHTML=`${S.skills.count??'?'} in library<br><span class=mut>new: ${S.skills.recent.slice(-3).join(', ')||'—'}</span>`+(S.gate.length?`<br><span class=mut>gate: ${S.gate.slice(-2).map(x=>esc(x.op+' '+x.text.split(/[ (]/)[x.op==='MERGE'?1:0])).join(' · ')}</span>`:'');
  $('res').innerHTML=`<span class=ok>✔ ${S.success}</span> &nbsp; <span class=bad>✘ ${S.fail}</span> <span class=mut>(recent)</span>`;
  $('deaths').textContent=S.deaths.slice(-2).join(' | ')||'none recorded';
  $('model').textContent=S.model?`model: ${S.model}${S.timing?` · ${(S.timing/1000).toFixed(1)}s`:''}`:'';

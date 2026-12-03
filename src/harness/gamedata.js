@@ -56,6 +56,22 @@ export function makeGameData(registry) {
             if (!list.includes(b.name)) list.push(b.name);
         }
     }
+    // Chance drops from block loot tables (gravel -> flint 1/3). Silk-touch-only and rare (<10%) drops are not plans.
+    const chanceOf = new Map();   // `${item}<${block}` -> drop chance
+    if (registry.blockLoot) for (const [bname, loot] of Object.entries(registry.blockLoot)) {
+        const b = registry.blocksByName[bname];
+        if (!b || BAD_SOURCE.test(bname) || b.diggable === false || b.hardness === null || b.hardness < 0) continue;
+        for (const d of (loot && loot.drops) || []) {
+            if (!d || !d.item || d.silkTouch || d.item === bname) continue;
+            const c = typeof d.dropChance === 'number' ? d.dropChance : 1;
+            if (c < 0.1 || !registry.itemsByName[d.item]) continue;
+            if (!sourceIndex.has(d.item)) sourceIndex.set(d.item, []);
+            const list = sourceIndex.get(d.item);
+            if (!list.includes(bname)) list.push(bname);
+            if (c < 1) chanceOf.set(`${d.item}<${bname}`, Math.max(chanceOf.get(`${d.item}<${bname}`) || 0, c));
+        }
+    }
+    function dropChance(item, block) { return chanceOf.get(`${item}<${block}`) ?? 1; }
     for (const list of sourceIndex.values()) list.sort();
     function sourceBlocks(name) { return sourceIndex.get(name) || []; }
     function harvestTools(blockName) {
@@ -79,7 +95,7 @@ export function makeGameData(registry) {
     function entitySources(name) { return entityDrops.get(name) || []; }
     const isItem = (name) => Object.hasOwn(registry.itemsByName, name);
     const isBlock = (name) => Object.hasOwn(registry.blocksByName, name);
-    return { registry, itemName, recipesFor, sourceBlocks, harvestTools, smeltInputs, entitySources, isItem, isBlock };
+    return { registry, itemName, recipesFor, sourceBlocks, dropChance, harvestTools, smeltInputs, entitySources, isItem, isBlock };
 }
 
 // Tool preference: cheapest tier first (copper and gold are skipped by default; they are not on the tech-tree path).

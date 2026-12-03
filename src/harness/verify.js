@@ -12,7 +12,7 @@ export function invDiff(before, after) {
 // DIED, PRIMITIVE_ERROR, NO_EFFECT.
 export function classify(output) {
     const o = String(output || '');
-    if (/inventory is full|no room|not enough space|free up/i.test(o)) return 'INVENTORY_FULL';
+    if (/inventory is full|no free slot|no room|not enough space|free up/i.test(o)) return 'INVENTORY_FULL';
     if (/no .* (nearby|found|within)|could not find|not found|none (nearby|found)|is either not an item/i.test(o)) return 'NO_TARGET';
     if (/path|unreachable|cannot reach|can't reach|no path|stuck/i.test(o)) return 'PATH_FAIL';
     if (/need a .*pickaxe|can(no|')t harvest|harvest .*tool|requires one of/i.test(o)) return 'TOOL_TIER';
@@ -34,8 +34,11 @@ export function verify(step, before, after, run) {
             ok = after.food > before.food || gain(step.item) < 0; break;
         case 'tossJunk':
             ok = gain(step.item) < 0; break;
-        case 'shelter': case 'retreat':
-            ok = true; break;   // reflex-type actions: effect is safety, never learned from
+        case 'shelter':
+            // shelterNow reports whether it enclosed the bot; a false return or lost health is a real failure.
+            ok = !/shelterNow -> false/.test((run && run.output) || '') && after.health >= before.health; break;
+        case 'retreat':
+            ok = true; break;   // reflex: the effect is distance from danger, not learned from
         default:
             return { verdict: 'UNKNOWN', failure: 'PRIMITIVE_ERROR', gained: 0 };
     }

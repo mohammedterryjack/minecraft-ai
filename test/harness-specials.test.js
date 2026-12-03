@@ -1,0 +1,46 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { portalLayout, eyeHeading, SPECIAL_DONE } from '../src/harness/specials.js';
+import { nextLadderGoal, ladderDone, LADDER } from '../src/harness/curriculum.js';
+const require = createRequire(import.meta.url);
+const Vec3 = require('vec3');
+
+test('harness portal layout: 10 obsidian, 4 corners, 2x3 interior, light on the bottom row', () => {
+    const L = portalLayout(new Vec3(0, 64, 0));
+    assert.equal(L.obs.length, 10);
+    assert.equal(new Set(L.obs.map(p => p.toString())).size, 10);
+    assert.equal(L.corners.length, 4);
+    assert.equal(L.interior.length, 6);
+    assert.ok(L.obs.some(p => p.equals(L.light)));
+    for (const p of L.interior) assert.ok(!L.obs.some(q => q.equals(p)));
+});
+
+test('harness eye heading: horizontal direction normalised; vertical rise means stronghold below', () => {
+    const h = eyeHeading({ x: 0, y: 70, z: 0 }, { x: 3, y: 71, z: 4 });
+    assert.ok(Math.abs(h.dx - 0.6) < 1e-9 && Math.abs(h.dz - 0.8) < 1e-9);
+    const up = eyeHeading({ x: 0, y: 70, z: 0 }, { x: 0.1, y: 72, z: 0 });
+    assert.ok(up.horizontal < 0.3 && up.vertical > 0);
+});
+
+test('harness ladder: specials in order to the dragon; consumables stay done; dims declared', () => {
+    const names = LADDER.filter(e => e.special).map(e => e.special);
+    assert.deepEqual(names, ['build_nether_portal', 'enter_nether', 'locate_stronghold', 'activate_end_portal', 'kill_ender_dragon']);
+    assert.equal(LADDER.find(e => e.item === 'blaze_rod').dim, 'the_nether');
+    const done = new Set(['obsidian:10']);
+    const st = { inv: {}, stationNear: () => false, everDone: k => done.has(k), specialDone: () => false };
+    assert.ok(ladderDone(LADDER.find(e => e.item === 'obsidian'), st));
+    assert.ok(!ladderDone(LADDER.find(e => e.item === 'iron_pickaxe'), st));
+    // everything item-wise held -> the first special is next
+    const all = {}; for (const e of LADDER) if (e.item) all[e.item] = e.count;
+    const g = nextLadderGoal({ inv: all, stationNear: () => true, everDone: () => false, specialDone: () => false }, () => false);
+    assert.equal(g.special, 'build_nether_portal');
+});
+
+test('harness special predicates read memory, not text', () => {
+    const mem = { data: { visited: { the_nether: 'x' } }, knownBlock: () => null };
+    assert.ok(SPECIAL_DONE.enter_nether({}, mem));
+    assert.ok(SPECIAL_DONE.build_nether_portal({}, mem));
+    assert.ok(!SPECIAL_DONE.kill_ender_dragon({}, mem));
+    assert.ok(SPECIAL_DONE.activate_end_portal({ dim: 'the_end' }, { data: {} }));
+});

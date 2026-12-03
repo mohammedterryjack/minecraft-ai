@@ -19,20 +19,26 @@ export const LADDER = [
     { item: 'iron_boots', count: 1 },
     { item: 'diamond_pickaxe', count: 1 },
     { item: 'diamond_sword', count: 1 },
-    { item: 'obsidian', count: 10 },
-    { item: 'flint_and_steel', count: 1 },
-    { special: 'build_nether_portal' },
-    { item: 'blaze_rod', count: 7 },
-    { item: 'ender_pearl', count: 12 },
-    { item: 'ender_eye', count: 12 },
-    { special: 'locate_stronghold' },
-    { special: 'kill_ender_dragon' },
+    { item: 'obsidian', count: 10, consumable: true },
+    { item: 'flint_and_steel', count: 1, consumable: true },
+    { special: 'build_nether_portal', dim: 'overworld' },
+    { special: 'enter_nether' },
+    { item: 'blaze_rod', count: 7, dim: 'the_nether', consumable: true },
+    { item: 'ender_pearl', count: 12, consumable: true },
+    { item: 'ender_eye', count: 12, consumable: true },
+    { special: 'locate_stronghold', dim: 'overworld' },
+    { special: 'activate_end_portal', dim: 'overworld' },
+    { special: 'kill_ender_dragon', dim: 'the_end' },
 ];
 
 export const NIGHT = (t) => t >= 12800 && t <= 23200;
 
+export function entryKey(e) { return e.special ? `special:${e.special}` : `${e.item}:${e.count}`; }
+
 export function ladderDone(entry, state) {
-    if (entry.special) return false;
+    if (entry.special) return !!(state.specialDone && state.specialDone(entry.special));
+    // Consumables (obsidian, rods, pearls, eyes) are used up by the next step: once reached they stay done.
+    if (entry.consumable && state.everDone && state.everDone(entryKey(entry))) return true;
     if ((state.inv[entry.item] || 0) >= entry.count) return true;
     if (entry.station && state.stationNear(entry.item)) return true;
     // A held better tool satisfies a lower tier (stone_pickaxe satisfies wooden_pickaxe).
@@ -49,7 +55,7 @@ export function ladderDone(entry, state) {
 export function nextLadderGoal(state, parked) {
     for (const e of LADDER) {
         if (ladderDone(e, state)) continue;
-        const key = e.special ? `special:${e.special}` : `${e.item}:${e.count}`;
+        const key = entryKey(e);
         if (parked(key)) continue;
         return { ...e, key };
     }
