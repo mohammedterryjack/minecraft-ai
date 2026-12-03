@@ -22,6 +22,8 @@ const PARK_MS = 15 * 60 * 1000;
 const BAN_MS = 10 * 60 * 1000;
 const BAD_FOOD = new Set(['rotten_flesh', 'spider_eye', 'poisonous_potato', 'pufferfish', 'suspicious_stew', 'chorus_fruit']);
 const JUNK = new Set(['dirt', 'gravel', 'andesite', 'diorite', 'granite', 'tuff', 'cobbled_deepslate', 'rotten_flesh', 'wheat_seeds', 'netherrack', 'sand', 'red_sand', 'dandelion', 'poppy', 'short_grass', 'kelp', 'calcite', 'dripstone_block', 'pointed_dripstone', 'flint', 'sandstone', 'mud', 'clay_ball']);
+const FOOD_ANIMALS = ['cow', 'pig', 'sheep', 'chicken', 'rabbit', 'mooshroom'];
+const FOOD_OF = { cow: 'beef', pig: 'porkchop', sheep: 'mutton', chicken: 'chicken', rabbit: 'rabbit', mooshroom: 'beef' };
 const FOOD_GOALS = ['cooked_beef', 'cooked_porkchop', 'cooked_mutton', 'cooked_chicken', 'beef', 'porkchop', 'mutton', 'chicken', 'bread', 'cooked_cod', 'cooked_salmon'];
 const REMEMBER = /(_log|_ore|crafting_table|furnace|chest|_bed|obsidian|lava|water|sand|gravel|clay)$/;
 const HOSTILE = /^(zombie|husk|drowned|skeleton|stray|spider|cave_spider|creeper|witch|pillager|vindicator|slime|phantom|enderman_angry|bogged|breeze)$/;
@@ -146,7 +148,14 @@ export class Harness {
         if (state.food <= 14) {
             const edible = this._bestFood(state.inv, state.food);
             if (edible) return { step: { action: 'eat', item: edible, target: edible }, why: `food ${state.food}/20` };
-            if (state.food <= 10) {
+            // An animal in sight is food now; otherwise only go looking when hunger is serious (<= 6), so a food
+            // search in a barren biome does not starve the tech tree (live 21:40: food 8 -> "find cow" on a snowy beach).
+            const animal = FOOD_ANIMALS.find(a => state.entityNear(a) && !this._banned('kill', a));
+            if (state.food <= 12 && animal) {
+                const item = FOOD_OF[animal];
+                return { step: { action: 'kill', entity: animal, item, count: 1 }, why: `food ${state.food}/20, ${animal} in sight` };
+            }
+            if (state.food <= 6) {
                 const g = this._foodGoal(state);
                 if (g) return { goal: g, why: `food ${state.food}/20, no food held` };
             }
