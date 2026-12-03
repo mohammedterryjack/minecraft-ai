@@ -45,7 +45,7 @@ const BAD_FOOD = new Set(['rotten_flesh', 'spider_eye', 'poisonous_potato', 'puf
 const JUNK = new Set(['dirt', 'gravel', 'andesite', 'diorite', 'granite', 'tuff', 'cobbled_deepslate', 'rotten_flesh', 'wheat_seeds', 'netherrack', 'sand', 'red_sand', 'dandelion', 'poppy', 'short_grass', 'kelp', 'calcite', 'dripstone_block', 'pointed_dripstone', 'flint', 'sandstone', 'mud', 'clay_ball']);
 const FOOD_ANIMALS = ['cow', 'pig', 'sheep', 'chicken', 'rabbit', 'mooshroom'];
 const FOOD_OF = { cow: 'beef', pig: 'porkchop', sheep: 'mutton', chicken: 'chicken', rabbit: 'rabbit', mooshroom: 'beef' };
-const FOOD_GOALS = ['sweet_berries', 'apple', 'carrot', 'potato', 'baked_potato', 'beetroot', 'melon_slice', 'dried_kelp', 'cooked_beef', 'cooked_porkchop', 'cooked_mutton', 'cooked_chicken', 'beef', 'porkchop', 'mutton', 'chicken', 'bread', 'cooked_cod', 'cooked_salmon'];
+const FOOD_GOALS = ['sweet_berries', 'apple', 'carrot', 'potato', 'baked_potato', 'beetroot', 'melon_slice', 'dried_kelp', 'cooked_beef', 'cooked_porkchop', 'cooked_mutton', 'cooked_chicken', 'beef', 'porkchop', 'mutton', 'chicken', 'bread', 'cooked_cod', 'cooked_salmon', 'rotten_flesh'];
 const REMEMBER = /(_log|_ore|crafting_table|furnace|chest|_bed|obsidian|lava|water|sand|gravel|clay|end_portal_frame|nether_portal|nether_bricks|soul_sand)$/;
 const HOSTILE = /^(zombie|husk|drowned|skeleton|stray|spider|cave_spider|creeper|witch|pillager|vindicator|slime|phantom|enderman_angry|bogged|breeze)$/;
 
@@ -131,6 +131,7 @@ export class Harness {
         if (!this.agent.isIdle() || this.agent.self_prompter.isActive()) return;
         if (!this.gd) {
             this.gd = makeGameData(bot.registry);
+            if (!this.mem.data.firstBoot) { this.mem.data.firstBoot = new Date().toISOString(); this.mem.save(); }
             bot.on('death', () => { this.died = true; });
             bot.on('entityDead', (e) => { if (e && e.name === 'ender_dragon') { this.mem.data.dragonDead = new Date().toISOString(); this.mem.save(); console.log('[harness] MILESTONE ender_dragon killed'); } });
         }
@@ -215,6 +216,11 @@ export class Harness {
             if (state.food <= 6) {
                 const g = this._foodGoal(state);
                 if (g) return { goal: g, why: `food ${state.food}/20, no food held` };
+                // Barren area (no food plan, every food search banned or parked): move on to fresh ground, once per 3 min.
+                if (!this._lastRelocate || Date.now() - this._lastRelocate > 180000) {
+                    this._lastRelocate = Date.now();
+                    return { step: { action: 'relocate', target: 'food', dist: 120 }, why: `food ${state.food}/20, nothing to eat here` };
+                }
             }
         }
         if (state.dim === 'overworld' && NIGHT(state.time) && state.pos.y > 55) {
@@ -226,8 +232,10 @@ export class Harness {
         }
         if (state.emptySlots <= 2 || this.forceToss) {
             this.forceToss = false;
-            const junk = junkToToss(state.inv);
-            if (junk) return { step: { action: 'tossJunk', item: junk.item, count: junk.count, target: junk.item }, why: `inventory nearly full (${state.emptySlots} free)` };
+            // Toss a batch (hysteresis: up to >= 6 free slots), then walk away from the pile (live 22:50: tossing
+            // one stack at the bot's feet re-collected it next step, dirt/diorite forever).
+            const items = junkBatch(state.inv, Math.max(1, TOSS_TARGET_FREE - state.emptySlots));
+            if (items.length) return { step: { action: 'tossJunk', item: items[0].item, count: items[0].count, items, target: 'junk' }, why: `inventory nearly full (${state.emptySlots} free)` };
         }
         return null;
     }
@@ -301,7 +309,7 @@ export class Harness {
         const t0 = Date.now();
         let detail = '';
         const run = await this.agent.actions.runAction(`harness:${label}`, async () => {
-            const r = await fn(bot, step, step.action === 'find' ? this.mem : this.gd);
+            const r = await fn(bot, step, (step.action === 'find' || step.action === 'relocate') ? this.mem : this.gd);
             detail = r && r.detail || '';
         }, { timeout: TIMEOUT_MIN[step.action] || 2 });
         const secs = (Date.now() - t0) / 1000;
@@ -309,7 +317,7 @@ export class Harness {
         const after = await this.snapshot();
         const v = verify(step, state, after, { died: this.died, interrupted: run.interrupted, timedout: run.timedout, output: `${detail}\n${run.message || ''}` });
         const target = stepTarget(step);
-        const learnable = !['shelter', 'retreat'].includes(step.action);
+        const learnable = !['shelter', 'retreat', 'relocate'].includes(step.action);
         if (learnable) this.mem.record(step.action, target, v.verdict, secs);
         const out = String(run.message || '').replace(/\s+/g, ' ').slice(-240);
         console.log(`[harness] VERIFY ${label}: ${v.verdict}${v.failure ? ' ' + v.failure : ''}${run.interrupted && run.interruptedBy ? ' by ' + String(run.interruptedBy.by || run.interruptedBy.kind || run.interruptedBy) : ''} gained ${v.gained} in ${secs.toFixed(1)}s; p=${this.mem.successRate(step.action, target).toFixed(2)}; ${detail}`);
@@ -393,8 +401,10 @@ export class Harness {
                 this.mem.milestone(k, (Date.now() - this.startedAt) / 1000);
                 if (this.trace.length) this.mem.recordMacro(k, this.trace);
                 this.trace = [];
-                console.log(`[harness] MILESTONE ${k} reached ${Math.round((Date.now() - this.startedAt) / 1000)}s after boot`);
-                this.mem.logEvent('milestones', { milestone: k, secsSinceBoot: Math.round((Date.now() - this.startedAt) / 1000) });
+                const sinceBoot = Math.round((Date.now() - this.startedAt) / 1000);
+                const sinceFirst = Math.round((Date.now() - Date.parse(this.mem.data.firstBoot || new Date().toISOString())) / 1000);
+                console.log(`[harness] MILESTONE ${k} at ${gmtClock()} GMT; ${fmtDur(sinceBoot)} after this boot, ${fmtDur(sinceFirst)} since harness first boot`);
+                this.mem.logEvent('milestones', { milestone: k, gmt: gmtClock(), secsSinceBoot: sinceBoot, secsSinceFirstBoot: sinceFirst });
             }
         }
     }
@@ -415,6 +425,18 @@ export class Harness {
 
 // Keep what the tech tree, survival or the dragon route can use; everything else is tossable, largest stack first.
 const KEEP = /(_pickaxe|_axe|_sword|_shovel|shield|_helmet|_chestplate|_leggings|_boots|bucket|_log$|_planks$|^stick$|^cobblestone$|^coal$|charcoal|_ingot$|^raw_|diamond|torch|crafting_table|furnace|flint_and_steel|obsidian|ender_|blaze_|bread|beef|porkchop|mutton|chicken|^cod$|salmon|apple|carrot|potato|berries|melon_slice|kelp|_bed$|^string$|leather|^iron_nugget$|redstone|lapis|emerald|gold|^flint$|^bow$|^arrow$|^water_bucket$|^lava_bucket$)/;
+const TOSS_TARGET_FREE = 6;
+// Junk stacks to toss, biggest first, enough to free `slots` slots (a stack of <= 64 is one slot).
+export function junkBatch(inv, slots) {
+    const out = []; const left = { ...inv };
+    for (let i = 0; i < 64 && out.length < slots; i++) {
+        const j = junkToToss(left); if (!j) break;
+        out.push(j); delete left[j.item];
+    }
+    return out;
+}
+export function isJunk(name) { return !KEEP.test(name); }
+
 export function junkToToss(inv) {
     let best = null;
     for (const [item, count] of Object.entries(inv)) {
@@ -437,7 +459,8 @@ export function stepLabel(step) {
         case 'kill': return `kill ${step.entity} for ${step.item}`;
         case 'find': return `find ${step.target}`;
         case 'eat': return `eat ${step.item}`;
-        case 'tossJunk': return `toss ${step.count} ${step.item}`;
+        case 'tossJunk': return step.items && step.items.length > 1 ? `toss ${step.items.map(i => `${i.count} ${i.item}`).join(', ')}` : `toss ${step.count} ${step.item}`;
+        case 'relocate': return `relocate ${step.dist} blocks (${step.target})`;
         default: return `${step.action} ${step.target || ''}`.trim();
     }
 }
@@ -449,4 +472,6 @@ export function familyOf(name, blocks) {
     if (/_ore$/.test(base)) return [base, 'deepslate_' + base];
     return [name];
 }
+function gmtClock(d = new Date()) { return d.toISOString().slice(11, 19); }
+function fmtDur(s) { const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60); return h ? `${h}h${String(m).padStart(2, '0')}m` : `${m}m${String(s % 60).padStart(2, '0')}s`; }
 function fmtPos(p) { return p ? `${Math.floor(p.x)},${Math.floor(p.y)},${Math.floor(p.z)}` : null; }

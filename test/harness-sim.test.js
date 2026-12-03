@@ -56,7 +56,8 @@ function sim({ world = ['oak_log', 'stone', 'coal_ore', 'iron_ore', 'diamond_ore
         kill: async (b, step) => { add(step.item, step.count); return { detail: 'sim kill' }; },
         find: async () => ({ detail: 'nothing new' }),
         eat: async (b, step) => { add(step.item, -1); b.food = 20; return { detail: 'ate' }; },
-        tossJunk: async (b, step) => { add(step.item, -step.count); return { detail: 'tossed' }; },
+        tossJunk: async (b, step) => { for (const i of (step.items || [step])) add(i.item, -i.count); return { detail: 'tossed' }; },
+        relocate: async (b, step) => { b.entity.position = b.entity.position.offset(step.dist, 0, 0); return { detail: 'moved' }; },
         shelter: async () => ({ detail: 'ok' }), retreat: async () => ({ detail: 'ok' }),
     };
     const blocks = () => {
@@ -191,4 +192,38 @@ test('harness sim: INVENTORY_FULL failure forces a junk toss on the next step', 
     assert.equal(s.h.forceToss, true);
     await s.h.step();
     assert.equal(s.inv.dirt, undefined, 'dirt tossed');
+});
+
+test('harness sim: toss is a batch of junk stacks up to 6 free slots, keeps tools/food/fuel', { timeout: 30000 }, async () => {
+    const s = sim();
+    Object.assign(s.inv, { dirt: 40, diorite: 12, music_disc_11: 1, lead: 1, stone_pickaxe: 1, coal: 5, beef: 3, cobblestone: 20 });
+    s.bot.inventory.emptySlotCount = () => 2;
+    await s.h.step();
+    for (const k of ['dirt', 'diorite', 'music_disc_11', 'lead']) assert.equal(s.inv[k], undefined, `${k} tossed`);
+    for (const k of ['stone_pickaxe', 'coal', 'beef', 'cobblestone']) assert.ok(s.inv[k] > 0, `${k} kept`);
+});
+
+test('harness sim: barren area at food 5 with no food plan relocates (once per 3 min)', { timeout: 30000 }, async () => {
+    const s = sim({ world: ['stone'], animals: [] });
+    s.bot.food = 5;
+    const p0 = s.bot.entity.position.clone();
+    s.h._foodGoal = () => null;
+    await s.h.step();
+    assert.ok(s.bot.entity.position.distanceTo(p0) >= 100, 'moved to fresh ground');
+    assert.ok(s.h._lastRelocate);
+});
+
+test('harness memory: evidence is capped so a loop cannot pin p near 1', async () => {
+    const { HarnessMemory, MAX_EVIDENCE } = await import('../src/harness/memory.js');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hcap-'));
+    const m = new HarnessMemory(dir);
+    for (let i = 0; i < 3000; i++) m.record('find', 'x', 'TRUE', 0);
+    const st = m.data.stats['find:x'];
+    assert.ok(st.a + st.b <= MAX_EVIDENCE + 1e-9);
+    m.record('find', 'x', 'FALSE', 1); m.record('find', 'x', 'FALSE', 1); m.record('find', 'x', 'FALSE', 1);
+    assert.ok(m.successRate('find', 'x') < 0.95, `p=${m.successRate('find', 'x')}`);
+    // an old inflated store is capped on load
+    m.data.stats['find:y'] = { a: 3000, b: 2, n: 3000, secs: 0, t: Date.now() }; m.save();
+    const m2 = new HarnessMemory(dir);
+    assert.ok(m2.data.stats['find:y'].a + m2.data.stats['find:y'].b <= MAX_EVIDENCE + 1e-9);
 });
