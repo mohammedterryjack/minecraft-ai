@@ -37,6 +37,22 @@ export function heldEdible(edibles, inventory) {
     return held;
 }
 
+// fix238: a food cost for planFoodAcquisition. What can be done from here (inventory, perceived blocks, perceived mobs:
+// planner.cost feasible=true) ranks first (key 0); a game-data plan that needs travel ranks after it (key 1), and its
+// collect/obtain step chains the reach/approach need that sends the bot to a source (fix87/fix233). Ranking only the
+// feasible plans threw "none of the 44 edible items can close a deficit" underground with no mob in sight: a crash loop
+// (live 3 Dec 19:24 GMT, after fix236/fix237 dropped a legacy "Kill 1 pig" food plan). null only when the game data
+// gives no way at all.
+export function foodCostHereThenAway(planner) {
+    if (!planner || typeof planner.cost !== 'function') throw new Error('[fix238] planner.cost(item, count, inv, feasible) required');
+    return (item, count, inventory) => {
+        const here = planner.cost(item, count, inventory, true);
+        if (here !== null) return [0, ...here];
+        const away = planner.cost(item, count, inventory, false);
+        return away === null ? null : [1, ...away];
+    };
+}
+
 // fix205: candidates are ranked by the game-data cost of closing the DEFICIT, not of one item.
 // An item worth 1 food point costs ceil(deficit) units at deficit 15; an item worth 5 points, ceil(15/5)=3.
 // Ranking one item at a time picked dried_kelp (cheapest unit) and queued a 15-smelt grind the bot

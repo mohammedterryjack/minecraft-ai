@@ -42,7 +42,7 @@ import { practiceWorld, causalChanges, effectVerdict, noteCausalSuccess } from '
 import { createInferenceCover } from './inference_cover.js';   // fix93
 import { repairRetrySuffix, executableIdentity, repeatedRejection, builtInsCalled, repairLessonInHistory } from './repair_attempt.js';   // fix93
 import { voyagerCodingInstructions, API_SHAPE_NOTES } from './prompt_cut.js';   // fix93, fix155
-import { edibleNames, entityDroppers, planFoodAcquisition, hungerDeficitClosed } from './food_backchain.js';   // fix93
+import { edibleNames, entityDroppers, planFoodAcquisition, hungerDeficitClosed, foodCostHereThenAway } from './food_backchain.js';   // fix93
 // fix70: how much of a repair's evidence a [psn] log line shows (a log excerpt; the full evidence stays on the queue entry)
 const LOG_EVIDENCE_CHARS = 160;
 // fix79: _attribute's verdict when the run met every contract and the goal failed only because the route sent it to a skill with no
@@ -3296,7 +3296,7 @@ Use only c; no other globals.`;
                 inventory: inv,
                 deficitPoints,
                 foodValue,
-                costOf: (item, count, inventory) => planner.cost(item, count, inventory, true),
+                costOf: foodCostHereThenAway(planner),   // fix238
                 prerequisites: (item, count, inventory) => planner.prerequisites(item, count, inventory),
                 entityDroppersFor: (item) => entityDroppers(registry, item).filter((m) => this._mobPresent(before, m)),   // fix229: mobs perceived in this observation only, see obtainPlanner.mobSighted
             });
