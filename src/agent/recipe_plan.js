@@ -51,8 +51,8 @@ export function lessCost(a, b) {
 export function obtainPlanner({ registry, recipesOf, known, proven, edgeSuccess, smeltInputs, present, mobSighted }) {
     if (!registry) throw new Error('[fix81] obtainPlanner: registry required');
     if (typeof recipesOf !== 'function') throw new Error('[fix81] obtainPlanner: recipesOf(itemId) required');
-    if (typeof known !== 'function') throw new Error('[fix81] obtainPlanner: known(item, sourceBlocks) required');
-    if (typeof proven !== 'function') throw new Error('[fix81] obtainPlanner: proven(item) required (a run-proven producer edge)');
+    if (typeof known !== 'function') throw new Error('[fix81] obtainPlanner: known(item, sourceBlocks, route) required');
+    if (typeof proven !== 'function') throw new Error('[fix81] obtainPlanner: proven(item, route) required (a run-proven producer edge; route null = any)');
     if (typeof edgeSuccess !== 'function') throw new Error('[fix96] obtainPlanner: edgeSuccess(item, verb) required (observed success of a producer edge)');
     if (typeof smeltInputs !== 'function') throw new Error('[fix96] obtainPlanner: smeltInputs(item) required (learned smelt edges)');
     if (typeof present !== 'function') throw new Error('[fix97] obtainPlanner: present(block) required (a source block observed nearby)');
@@ -171,7 +171,7 @@ export function obtainPlanner({ registry, recipesOf, known, proven, edgeSuccess,
     const has = (inv, item) => (Object.hasOwn(inv, item) ? inv[item] : 0);
     // Java fuels (logs, wood, planks, coal, charcoal). Legacy names are mapped in fuelItemNames, not listed here.
     const fuelNames = fuelItemNames(registry);
-    const reachableCollect = (item, src) => src.some(block => present(block) === true) || proven(item) === true;
+    const reachableCollect = (item, src) => src.some(block => present(block) === true) || proven(item, 'collect') === true;   // fix230: a collect run, not any route
     // One furnace plan and one fuel plan per inventory. A smelt does not consume the item it smelts, so every food shares
     // them. Nested smelts (the furnace's own ingredients) do not plan a second furnace: that is the same cycle the path
     // used to cut, and it is what made choosing among every food replan the tool chain once per food.
@@ -223,7 +223,7 @@ export function obtainPlanner({ registry, recipesOf, known, proven, edgeSuccess,
     const less = lessCost;   // fix205: one comparator module-wide
     // an option's name: its steps (or the item, for a choice between items); its untried edges: steps not proven by a run
     const optName = o => (Object.hasOwn(o, 'item') ? o.item : o.steps.map(st => `${st.verb} ${st.item}`).join(' > '));
-    const untried = o => o.steps.filter(st => !proven(st.item)).length;
+    const untried = o => o.steps.filter(st => !proven(st.item, st.verb)).length;   // fix230: proven on the step's own route
     const pick = (opts, ctx, what) => {
         let best = [];
         for (const o of opts) {
@@ -324,8 +324,9 @@ export function obtainPlanner({ registry, recipesOf, known, proven, edgeSuccess,
         const src = sources(item);
         // fix96: a producer edge that ran and never succeeded is not a known way to get the item (86 of 86 apple runs failed
         //        with oak_leaves in sight); its expected units count as unknown until a run succeeds.
-        const failing = proven(item) === false && success(item, null) < 1;
-        const isKnown = known(item, src) && !failing;
+        const failing = proven(item, null) === false && success(item, null) < 1;
+        // fix230: knowledge is per route: a collect needs a perceived source or a proven collect, an obtain a proven obtain
+        const knownAs = verb => known(item, src, verb) && !failing;
         const opts = [...crafts];
         // furnace recipes (game data) and learned smelt edges: plan the input, a furnace, and a fuel, then the smelt
         const learnedIns = smeltInputs(item);
@@ -412,7 +413,7 @@ export function obtainPlanner({ registry, recipesOf, known, proven, edgeSuccess,
             const reachable = reachableCollect(item, src);
             if (!(ctx.feasible === true && !reachable)) {
                 const units = expected(rem, blockYield(item), item, 'collect');
-                const unknown = isKnown ? 0 : units;
+                const unknown = knownAs('collect') ? 0 : units;
                 const tools = toolsNeeded(item, inv);
                 if (!tools) opts.push({ cost: [0, unknown, units, 1], inv, steps: [{ verb: 'collect', item, count: rem }], how: 'collect', missing: [], ingredients: [], feasible: reachable });
                 else {
@@ -433,12 +434,13 @@ export function obtainPlanner({ registry, recipesOf, known, proven, edgeSuccess,
             if (mobs.length) {
                 const best = mobs[0].yield;   // fix142: entitySources is ranked (yield desc, name asc)
                 const units = expected(rem, best, item, 'obtain');
-                opts.push({ cost: [0, isKnown ? 0 : units, units, 1], inv, steps: [{ verb: 'obtain', item, count: rem, from: mobs.map(m => m.entity) }], how: 'obtain', from: mobs.map(m => m.entity), missing: [], ingredients: [], feasible: true });
+                opts.push({ cost: [0, knownAs('obtain') ? 0 : units, units, 1], inv, steps: [{ verb: 'obtain', item, count: rem, from: mobs.map(m => m.entity) }], how: 'obtain', from: mobs.map(m => m.entity), missing: [], ingredients: [], feasible: true });
             } else if (recipes(item).length === 0 && furnaceInputsOf(item).length === 0) {
                 // No crafting recipe, block, mob drop, or furnace recipe (egg, milk_bucket). A cycle that
                 // emptied `crafts` still has recipes, so it is not this option. Unknown obtains are not
                 // feasible, so the food raiser does not queue them.
-                const feasible = isKnown || proven(item) === true;
+                const isKnown = knownAs('obtain');
+                const feasible = isKnown || proven(item, 'obtain') === true;
                 if (!(ctx.feasible === true && !feasible)) {
                     opts.push({ cost: [isKnown ? 0 : 1, isKnown ? 0 : rem, rem, 1], inv, steps: [{ verb: 'obtain', item, count: rem }], how: 'obtain', missing: [], ingredients: [], feasible });
                 }
