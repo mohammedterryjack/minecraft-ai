@@ -6093,16 +6093,15 @@ Use only c; no other globals.`;
             if (ms > e.runMs.max) e.runMs.max = ms;
         }
     }
-    // fix74: the practice cap is the longest this skill has been seen to run before returning on its own (_learnRunDurations).
-    //        A practice run that is still going past it is outside everything this skill has done: it is cut and counted as a
-    //        failure, as a cut-off replay is (fix14). Task runs are not capped by it, so a slower real run raises it.
-    //        A skill with NO observed run has no cap, by design: there is nothing to derive one from, and any number would be
-    //        a guess. Its run ends when it returns or when the code-model call completes (the abort signal), whichever is
-    //        first; the abort is not a verdict on the skill, so it gets no stats, and the first run that returns on its own is
-    //        its first sample.
-    _practiceBound(skill) {
-        return Object.hasOwn(skill, 'runMs') ? skill.runMs.max : null;
-    }
+    // fix224: a practice run has no duration cap. fix74 cut a run at the longest it had been seen to return in (runMs.max) and
+    //        counted the cut as a failure. With exchangeable run durations, a new run exceeds the max of n earlier runs with
+    //        probability 1/(n+1) (order statistics: each of the n+1 runs is equally likely to be the longest), so a healthy skill
+    //        with n=1 was "failed" half the time. Live 29 Nov-3 Dec (mindcraft.log .1-.3 + current): 31 of 63 practice failures
+    //        were cuts, at bounds as small as 1ms, 23ms, 78ms from n=1 samples, and they preceded DEMOTEs (collectDioriteTask,
+    //        escapeWaterIfStuck, calculateEscapePoints, travelToVillageSafe, ...). A cut run is not a duration sample, so the bound
+    //        never grew and the skill was cut again until demoted. A practice run now ends when the skill returns (a verdict and a
+    //        duration sample) or when the code-model call completes (the abort: no verdict), as fix74 already did for a skill
+    //        with no observed run; the abort's requestInterrupt still stops the skill and the movement it set going.
     // fix74: what a finished practice run says about the skill. ok true/false is counted; ok null is no verdict. Before, the
     //        result fed only stats.lastRun/practiceRuns (fa01ee3), so n never moved and the Beta-uncertainty ranking (fix49)
     //        picked the same n=1 skill forever (travelWestAvoidDeathHotspot: 311 practice runs by 15:47 GMT, stats still 1/0).
@@ -7195,8 +7194,6 @@ Use only c; no other globals.`;
         const { lint, staged } = await this._stageLintExecTraced(libPart + body, full, prClosure, `voyager:idle-practice:${skill.name}`);
         if (lint) { console.error(`[idle-practice] LINT FAILED ${skill.name}: ${lint}`); return { notRun: `lint failed: ${lint}` }; }
         if (!staged) throw new Error(`[idle-practice] ${skill.name}: staging returned no code (coder._stageCode could not write the execution file)`);
-        const bound = this._practiceBound(skill);
-        if (bound === null) console.log(`[idle-practice] ${skill.name}: no observed run duration yet; uncapped, ends when it returns or the code-model call completes`);
         const traceWas = bot.__psnTrace;
         clearPreconditionUnmet(bot);   // fix76: only a marker this run sets can void its verdict
         // fix102: ActionManager clears bot.output before each traced run (clearBotLogs in _executeAction,
@@ -7225,11 +7222,8 @@ Use only c; no other globals.`;
             bot.interrupt_code = was;   // this interrupt was only to end this practice run; the next practice run starts as this one did
             console.log(`[idle-practice] ${skill.name}: its code has returned`);
         };
-        let timer = null;
-        const racers = [settled, this._idlePracticeAborted.then(() => ({ kind: 'aborted' }))];
-        if (bound !== null) racers.push(new Promise(resolve => { timer = setTimeout(() => resolve({ kind: 'cut' }), bound); }));
-        const outcome = await Promise.race(racers);
-        if (timer !== null) clearTimeout(timer);
+        // fix224: no cap (see the note above _practiceRunChanged): the run ends when the skill returns or the code-model call completes
+        const outcome = await Promise.race([settled, this._idlePracticeAborted.then(() => ({ kind: 'aborted' }))]);
         const finish = (verdict) => {
             const trace = bot.__psnTrace;
             bot.__psnTrace = traceWas;
@@ -7245,11 +7239,6 @@ Use only c; no other globals.`;
             await ended('code-model call completed');
             finish({ ok: null, detail: 'aborted' });
             return null;
-        }
-        if (outcome.kind === 'cut') {
-            console.log(`[idle-practice] TIMEOUT ${skill.name}: still running after ${bound}ms, the longest it has returned in (n=${skill.runMs.n}); interrupting`);
-            await ended(`cut at its learned bound ${bound}ms`);
-            return finish({ ok: false, detail: `cut at its learned bound ${bound}ms` });
         }
         const after = this.observe();
         const trace = bot.__psnTrace;
