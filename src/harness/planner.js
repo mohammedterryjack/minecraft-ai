@@ -63,6 +63,11 @@ export class Planner {
         for (const { r } of scored.slice(0, 6)) {
             const sim = { ...sim0 };
             const crafts = Math.ceil(deficit / r.yield);
+            // Reversible pairs (ingot <-> nugget, ingot <-> block): use the packing recipe only with the ingredient
+            // already held, never by first unpacking the target itself (live 23:08: "craft 9 iron_nugget > craft 1
+            // iron_ingot" turned an ingot into nuggets and back).
+            if (Object.entries(r.ingredients).some(([ing, c]) => (sim[ing] || 0) < c * crafts
+                && this.ctx.gd.recipesFor(ing).some(rr => rr.ingredients[item]))) continue;
             let cost = 0; const steps = []; let ok = true;
             if (r.needsTable && !(sim.crafting_table > 0) && !this.ctx.stationNear('crafting_table')) {
                 const t = this._need('crafting_table', 1, sim, stack, depth + 1);

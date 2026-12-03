@@ -76,3 +76,18 @@ test('harness verify: shelter verdict follows shelterNow and health', async () =
     assert.equal(verify({ action: 'shelter' }, b, a, { output: 'shelterNow -> false' }).verdict, 'FALSE');
     assert.equal(verify({ action: 'shelter' }, b, { inv: {}, health: 12 }, { output: 'shelterNow -> true' }).verdict, 'FALSE');
 });
+
+test('harness interruptible: a primitive that ignores the interrupt is abandoned within the grace, well under 10 s', async () => {
+    const { interruptible } = await import('../src/harness/harness.js');
+    let stopped = 0;
+    const bot = { interrupt_code: false, pathfinder: { stop: () => stopped++ }, stopDigging: () => stopped++, clearControlStates: () => stopped++ };
+    const t0 = Date.now();
+    setTimeout(() => { bot.interrupt_code = true; }, 100);
+    const r = await interruptible(bot, () => new Promise(() => {}), { poll: 20, grace: 300 });
+    assert.match(r.detail, /abandoned/);
+    assert.ok(Date.now() - t0 < 2000);
+    assert.equal(stopped, 3);
+    // a normal primitive returns its own result
+    bot.interrupt_code = false;
+    assert.deepEqual(await interruptible(bot, async () => ({ detail: 'ok' }), { poll: 20 }), { detail: 'ok' });
+});

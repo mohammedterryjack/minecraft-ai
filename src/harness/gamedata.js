@@ -9,6 +9,7 @@ const BAD_SOURCE = /^(infested_|budding_|spawner$|bedrock$|reinforced_deepslate$
 const LOOT_FIX = [
     { block: /_leaves$/, item: 'stick', chance: 0.02 },
     { block: /_leaves$/, item: 'apple', chance: 0.005 },
+    { block: /^gravel$/, item: 'flint', chance: 0.1 },
 ];
 
 export function makeGameData(registry) {
@@ -69,10 +70,17 @@ export function makeGameData(registry) {
     if (registry.blockLoot) for (const [bname, loot] of Object.entries(registry.blockLoot)) {
         const b = registry.blocksByName[bname];
         if (!b || BAD_SOURCE.test(bname) || b.diggable === false || b.hardness === null || b.hardness < 0) continue;
-        for (const d of (loot && loot.drops) || []) {
+        // minecraft-data splits dropChance evenly over the silk-touch / no-silk-touch alternatives (coal_ore -> coal 0.5,
+        // live 23:05: "collectBlock(deepslate_coal_ore, 16)" for 8 coal). Without silk touch only the noSilkTouch
+        // entries apply: renormalise over them.
+        const drops = (loot && loot.drops) || [];
+        const split = drops.some(d => d && d.silkTouch);
+        const noSilkSum = drops.filter(d => d && !d.silkTouch && d.noSilkTouch).reduce((t, d) => t + (typeof d.dropChance === 'number' ? d.dropChance : 1), 0);
+        for (const d of drops) {
             if (!d || !d.item || d.silkTouch || d.item === bname) continue;
             const fix = LOOT_FIX.find(f => f.block.test(bname) && f.item === d.item);
-            const c = fix ? fix.chance : typeof d.dropChance === 'number' ? d.dropChance : 1;
+            const raw = typeof d.dropChance === 'number' ? d.dropChance : 1;
+            const c = fix ? fix.chance : (split && d.noSilkTouch && noSilkSum > 0 ? Math.min(1, raw / noSilkSum) : raw);
             if (!registry.itemsByName[d.item]) continue;
             if (c < 0.1) { rare.add(`${d.item}<${bname}`); continue; }
             if (!sourceIndex.has(d.item)) sourceIndex.set(d.item, []);

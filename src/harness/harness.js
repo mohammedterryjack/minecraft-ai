@@ -309,7 +309,7 @@ export class Harness {
         const t0 = Date.now();
         let detail = '';
         const run = await this.agent.actions.runAction(`harness:${label}`, async () => {
-            const r = await fn(bot, step, (step.action === 'find' || step.action === 'relocate') ? this.mem : this.gd);
+            const r = await interruptible(bot, () => fn(bot, step, (step.action === 'find' || step.action === 'relocate') ? this.mem : this.gd));
             detail = r && r.detail || '';
         }, { timeout: TIMEOUT_MIN[step.action] || 2 });
         const secs = (Date.now() - t0) / 1000;
@@ -372,7 +372,7 @@ export class Harness {
         console.log(`[harness] goal ${goal.key} (${why}); plan ${label}; doing ${label}`);
         this._status(goal, [label], label, null, why);
         const t0 = Date.now(); let detail = '';
-        const run = await this.agent.actions.runAction(`harness:${label}`, async () => { const r = await sp.fn(bot, this.mem); detail = r && r.detail || ''; }, { timeout: sp.min });
+        const run = await this.agent.actions.runAction(`harness:${label}`, async () => { const r = await interruptible(bot, () => sp.fn(bot, this.mem)); detail = r && r.detail || ''; }, { timeout: sp.min });
         const secs = (Date.now() - t0) / 1000;
         if (!bot.entity) return;
         const after = await this.snapshot();
@@ -472,6 +472,32 @@ export function familyOf(name, blocks) {
     if (/_ore$/.test(base)) return [base, 'deepslate_' + base];
     return [name];
 }
+// A harness action must yield within mindcraft's 10 s stop limit, or the whole process is killed (live 23:07:
+// "Code execution refused stop after 10 seconds" while collectBlock ignored a mode interrupt). On interrupt: stop
+// pathing/digging/controls at once; if the primitive still has not returned after GRACE_MS, abandon it (resolve) so
+// the action ends; the primitive's own interrupt checks then wind it down in the background.
+export const GRACE_MS = 4000;
+export function interruptible(bot, fn, { poll = 200, grace = GRACE_MS } = {}) {
+    let timer = null;
+    const work = Promise.resolve().then(fn);
+    const watch = new Promise((resolve) => {
+        let since = 0;
+        timer = setInterval(() => {
+            if (!bot.interrupt_code) { since = 0; return; }
+            if (!since) {
+                since = Date.now();
+                try { bot.pathfinder && bot.pathfinder.stop(); } catch (e) {}
+                try { bot.stopDigging && bot.stopDigging(); } catch (e) {}
+                try { bot.clearControlStates && bot.clearControlStates(); } catch (e) {}
+            } else if (Date.now() - since >= grace) {
+                work.catch(() => {});
+                resolve({ detail: `abandoned after interrupt (${grace} ms grace)` });
+            }
+        }, poll);
+    });
+    return Promise.race([work, watch]).finally(() => clearInterval(timer));
+}
+
 function gmtClock(d = new Date()) { return d.toISOString().slice(11, 19); }
 function fmtDur(s) { const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60); return h ? `${h}h${String(m).padStart(2, '0')}m` : `${m}m${String(s % 60).padStart(2, '0')}s`; }
 function fmtPos(p) { return p ? `${Math.floor(p.x)},${Math.floor(p.y)},${Math.floor(p.z)}` : null; }
