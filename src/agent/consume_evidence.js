@@ -80,8 +80,16 @@ export function verifiedConsumes(skill) {
 //     runs          - successful runs of the skill whose inventory was measured over that run alone (before -> after)
 //     items[k].runs - of those, the runs since k was first seen gained in which k could count (no goal hint, or k in the goal)
 //     items[k].gained - in how many of them k went up
-// skill.effects is DERIVED from it: the items gained in every run in which they could count. A goal hint (fix44) only says
-// which ups count in that run, so a skill that makes two items is not outvoted on one by a run whose goal was the other.
+// skill.effects is DERIVED from it. A goal hint (fix44) only says which ups count in that run, so a skill that makes two items
+// is not outvoted on one by a run whose goal was the other.
+// fix227: effects are the items the skill has been OBSERVED to produce (gained >= 1), and how often it produces each is the
+//   per-item rate productRate = (gained+1)/(runs+2) (posterior mean, uniform prior: the rule voyager._posteriorMean uses).
+//   Before, an item was an effect iff gained === runs, and evidence was recorded on successful runs only. So one lucky run made a
+//   product for good (collectLogs: birch_planks 1/1; mineToSurface: iron_pickaxe 1/1), a real product dropped out after one
+//   non-gaining run (collectLogs: oak_log 6/8 was NOT an effect), and a failed run whose goal was the claimed product never
+//   counted against it. Counted failed runs now record evidence for their goal items (voyager _replay), which lowers the rate
+//   instead of deleting the product, and the backchain chooses producers by this rate.
+//   items[k].runs now counts measured runs (successful, or failed and counted against the skill) in which k could count.
 // Effects with no evidence beside them (recorded before fix74) have never been re-verified: verifiedEffects reports none.
 export function recordEffectEvidence(skill, inv0, inv1, goalItems) {
     if (!inv0 || !inv1 || typeof inv0 !== 'object' || typeof inv1 !== 'object') throw new Error(`recordEffectEvidence(${skill?.name}): before/after inventories are required`);
@@ -104,5 +112,15 @@ export function recordEffectEvidence(skill, inv0, inv1, goalItems) {
 
 export function verifiedEffects(skill) {
     if (!Object.hasOwn(skill, 'effectEvidence')) return [];
-    return Object.entries(skill.effectEvidence.items).filter(([, it]) => it.gained === it.runs).map(([k]) => k);
+    return Object.entries(skill.effectEvidence.items).filter(([, it]) => it.gained >= 1).map(([k]) => k);
 }
+
+// fix227: how often this skill produced `item` in the measured runs where it could count; null when it never has (no evidence).
+export function productRate(skill, item) {
+    if (!Object.hasOwn(skill, 'effectEvidence') || !Object.hasOwn(skill.effectEvidence.items, item)) return null;
+    const it = skill.effectEvidence.items[item];
+    if (it.gained < 1) return null;
+    return posteriorRate(it.gained, it.runs);
+}
+// posterior mean of a success rate with a uniform prior (Laplace): (successes + 1) / (trials + 2)
+export function posteriorRate(successes, trials) { return (successes + 1) / (trials + 2); }

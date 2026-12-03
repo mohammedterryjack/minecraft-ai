@@ -37,7 +37,7 @@ import { withStallPhase } from '../utils/event_loop_guard.js';
 import { watchdogEvidencePath } from '../utils/main_thread_watchdog.js';
 import { wrapBotForApiTiming, setBotApiDurationStore } from '../utils/bot_api_timing.js';
 import { logPromptBreakdown, extractBareCalls } from './prompt_utils.js';   // fix47: shared prompt utilities
-import { recordConsumeEvidence, verifiedConsumes, recordEffectEvidence, verifiedEffects, count as invCount, annotateMayDispose } from './consume_evidence.js';   // fix70, fix74, fix190
+import { recordConsumeEvidence, verifiedConsumes, recordEffectEvidence, verifiedEffects, productRate, posteriorRate, count as invCount, annotateMayDispose } from './consume_evidence.js';   // fix70, fix74, fix190
 import { practiceWorld, causalChanges, effectVerdict, noteCausalSuccess } from './practice_rank.js';   // fix93
 import { createInferenceCover } from './inference_cover.js';   // fix93
 import { repairRetrySuffix, executableIdentity, repeatedRejection, builtInsCalled, repairLessonInHistory } from './repair_attempt.js';   // fix93
@@ -626,6 +626,8 @@ export class Voyager {
         // fix49: ensure every skill has effects/consumes/stats (older skill files may not have them)
         for (const s of this.skills) {
             if (!s.effects) s.effects = [];
+            // fix227: effects are derived from their evidence (consume_evidence.js); re-derive so the stored list follows the current rule
+            if (Object.hasOwn(s, 'effectEvidence')) s.effects = verifiedEffects(s);
             if (!s.consumes) s.consumes = {};
             if (!s.stats) s.stats = newStats();
             // fix74: effects are read directly everywhere (no `|| []`); a candidate is created with them (saveSkill HOLD, fix25)
@@ -4834,6 +4836,14 @@ Use only c; no other globals.`;
         const verdict = this._attribute(r.name, task, unverified ? true : ok, over, routeFit);
         const misrouted = verdict === MISROUTED;
         if (entry && !unverified && !libFault && !unmet && !misrouted) this._recordRun(entry, task, ok, trial);
+        // fix227: a failed run counted against the skill is also a measured run of its goal items as products (consume_evidence.js
+        //        productRate): it lowers the rate of a claimed product instead of leaving a one-off gain unopposed for good.
+        if (entry && !ok && !trial && !unverified && !libFault && !unmet && !misrouted && goalItems && goalItems.length) {
+            const eff0 = JSON.stringify(entry.effects);
+            recordEffectEvidence(entry, runBefore.inventory, after.inventory, goalItems);
+            console.log(`[psn] fix227 ${r.name} failed on [${goalItems.join(', ')}]: product rate now ${goalItems.map(i => `${i} ${productRate(entry, i) === null ? 'none' : productRate(entry, i).toFixed(2)}`).join(', ')}${JSON.stringify(entry.effects) !== eff0 ? ` (effects [${entry.effects.join(', ')}])` : ''}`);
+            this._saveSkills();
+        }
         // ADAM-style: record inventory delta for needs/produces learning
         if (ok) this.npGraph.recordDelta(r.name, runBefore.inventory, after.inventory, goalItems);   // fix70: this run only
         // fix81: what the failed run lacked (not for a misroute: the wrong skill's needs are not the goal's)
@@ -6323,17 +6333,28 @@ Use only c; no other globals.`;
     // fix43: _producers now also checks NeedsProducesGraph for confirmed producers (learned from observation)
     // NO hard-coded ore/smelt tables - producers come from skill.effects and observed graph recordings
     // fix44: resolve mergedInto to validated active skills (merge targets that are not candidate/demoted)
+    // fix227: a producer's weight for `item` is its observed rate of producing that item (consume_evidence.js productRate), not the
+    //        skill's overall maturity. Live: "iron_pickaxe x1: [mineToSurface V=0.56, craftItem V=0.55] -> Boltzmann picked
+    //        mineToSurface" 8 of 11 times; mineToSurface (dig up to the surface) had gained an iron_pickaxe in 1 run, craftItem in 6
+    //        of 6. `evidenceOf` is the entry whose runs measured it (the merged variant for a mergedInto producer). A producer with
+    //        no per-item evidence (a NeedsProducesGraph confirmation only) has observed nothing to rate: the uniform prior mean.
+    _productV(producer, evidenceOf, item) {
+        const r = productRate(evidenceOf, item);
+        if (r !== null) return r;
+        const t = evidenceOf === producer ? null : productRate(producer, item);
+        return t !== null ? t : posteriorRate(0, 0);
+    }
     _producers(item) {
         const fromSkills = this.skills.filter(s => !s.demoted && !s.mergedInto && !s.candidate && !/^(repair|refactor)\b/.test(s.task || '') && s.effects.includes(item)
             && !(signatureOf(s.code, s.name).match(/\(([^)]*)\)/)?.[1] || '').split(',').slice(1).some(x => x.trim() && !x.includes('=')))
-            .map(s => ({ s, V: this._maturity(s).V }));
+            .map(s => ({ s, V: this._productV(s, s, item) }));
         
         // fix44: check merged skills - if a merged skill produces the item, include its merge target
         // ONLY if the merge target is a validated active skill (not candidate, not demoted)
         for (const merged of this.skills.filter(s => s.mergedInto && s.effects.includes(item))) {
             const target = this.skills.find(s => s.name === merged.mergedInto);
             if (target && !target.demoted && !target.candidate && !fromSkills.some(x => x.s.name === target.name)) {
-                fromSkills.push({ s: target, V: this._maturity(target).V });
+                fromSkills.push({ s: target, V: this._productV(target, merged, item) });
                 console.log(`[backchain] found producer for ${item} via mergedInto: ${merged.name} -> ${target.name}`);
             }
         }
@@ -6348,7 +6369,7 @@ Use only c; no other globals.`;
                     (s.name.toLowerCase().replace(/[^a-z0-9_]/g, '_') === producerKey ||
                      s.task?.toLowerCase().replace(/[^a-z0-9_]/g, '_').slice(0, 80) === producerKey));
                 if (matchingSkill && !fromSkills.some(x => x.s.name === matchingSkill.name)) {
-                    fromSkills.push({ s: matchingSkill, V: this._maturity(matchingSkill).V });
+                    fromSkills.push({ s: matchingSkill, V: this._productV(matchingSkill, matchingSkill, item) });
                     console.log(`[backchain] found producer for ${item} via NeedsProducesGraph: ${matchingSkill.name}`);
                 }
             }

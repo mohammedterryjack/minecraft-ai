@@ -13,7 +13,7 @@
 import { describe, it, before } from 'node:test';
 import assert from 'node:assert';
 import { readFileSync } from 'node:fs';
-import { recordEffectEvidence, verifiedEffects } from '../src/agent/consume_evidence.js';
+import { recordEffectEvidence, verifiedEffects, productRate } from '../src/agent/consume_evidence.js';
 import { checkInterruptSource } from '../src/agent/action_manager.js';
 import { markPreconditionUnmet, peekPreconditionUnmet } from '../src/agent/precondition.js';
 
@@ -107,12 +107,14 @@ describe('fix74: practice outcomes feed the ranking', () => {
 });
 
 describe('fix74: effect evidence', () => {
-    it('an item gained once by something else drops out at the next run that does not gain it', () => {
+    it('fix227: an item gained once by something else stays observed, but its rate falls below the real product at the next run that does not gain it', () => {
         const s = { name: 's' };
         recordEffectEvidence(s, { raw_iron: 0 }, { raw_iron: 1, dirt: 2 }, null);
         assert.deepStrictEqual(s.effects.sort(), ['dirt', 'raw_iron']);
+        assert.strictEqual(productRate(s, 'dirt'), productRate(s, 'raw_iron'));
         recordEffectEvidence(s, { raw_iron: 1, dirt: 2 }, { raw_iron: 2, dirt: 2 }, null);
-        assert.deepStrictEqual(s.effects, ['raw_iron']);
+        assert.deepStrictEqual(s.effects.sort(), ['dirt', 'raw_iron']);
+        assert.ok(productRate(s, 'dirt') < productRate(s, 'raw_iron'), `dirt ${productRate(s, 'dirt')} < raw_iron ${productRate(s, 'raw_iron')}`);
     });
     it('a goal hint only says which ups count: a two-product skill is not outvoted by a run whose goal was the other product', () => {
         const s = { name: 'tools' };
