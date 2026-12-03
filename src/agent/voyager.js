@@ -9815,7 +9815,17 @@ Voyager.SEEDED_PRIMITIVES = [
             if (b.position === null) return true;
             return !excluded.has(posKey(b.position));
         }, 64, 1);
-        const block = found.length ? found[0] : null;
+        let block = found.length ? found[0] : null;
+        // fix244: a broken block's drop falls onto the block below it (minecraft.wiki/w/Item_(entity)). The nearest log of
+        //         a trunk is often one above another log, so the drop came to rest up in the trunk, out of pickup reach,
+        //         and the run gained nothing (live 3 Dec: "goToGoal(item@...,77,...) STALLED" after digging logs at y 77/78
+        //         from y 75; collectLogs "+0 spruce_log"). Mine the lowest block of that column of the same kind first:
+        //         its drop lands on the floor the bot stands on, and the one above it then falls to the floor too.
+        while (block) {
+            const below = bot.blockAt(block.position.offset(0, -1, 0));
+            if (!below || !types.includes(below.name) || excluded.has(posKey(below.position))) break;
+            block = below;
+        }
         if (!block) {
             if (excluded.size) log(bot, \`FAILED: no reachable \${blockType} nearby (\${excluded.size} unreachable block(s) excluded)\`);
             else log(bot, collected ? \`No more \${blockType} nearby.\` : \`No \${blockType} nearby.\`);
