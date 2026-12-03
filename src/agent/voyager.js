@@ -7686,13 +7686,16 @@ Reply ONLY with JSON: {"subgoals": ["...", "..."]}`;
     // fix91: the next subgoal that the state still supports. Dead heads are removed here, in this step,
     // until one can run or the queue is empty. An empty or missing queue returns null and does not call
     // _subgoalTask (callers that stub _subgoalTask still reach the planner).
-    _nextSubgoal(state) {
+    async _nextSubgoal(state) {
         const q = this.progress.subgoals;
         if (q === undefined || q === null) return null;
         if (!Array.isArray(q)) throw new Error(`[fix91] progress.subgoals must be an array, got ${typeof q}`);
         while (q.length > 0) {
             const it = q[0];
-            const why = this._staleSubgoal(it, state) ?? this._staleAncestor(q, state);
+            // fix243: the fix236/fix237 re-plan runs the planner on the live state, so a perceived source whose path search
+            //         is still partial throws unsearchedBlock. Outside _withChosenSearches that killed the process twice in a
+            //         row (live 3 Dec 20:13 GMT: "[fix97] dark_oak_planks is nearby and has not been searched", fatal).
+            const why = await this._withChosenSearches(state, () => this._staleSubgoal(it, state) ?? this._staleAncestor(q, state));
             if (why !== null) {
                 this._dropSubgoal(it, why);
                 continue;
@@ -9717,7 +9720,7 @@ ${lastCode ? `--- your previous code ---\n${lastCode}\n` : ''}${feedback ? `--- 
         if (await this._idlePractice()) return;
         const before = this.observe();
         this._curSub = null;
-        const sub = this._nextSubgoal(before), ms = null, fromCurr = sub === null && ms === null;
+        const sub = await this._nextSubgoal(before), ms = null, fromCurr = sub === null && ms === null;
         let proposal = sub || ms || await this._takePlan(before);
         let task;
         if (fromCurr) {

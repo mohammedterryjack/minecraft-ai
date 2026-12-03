@@ -66,7 +66,7 @@ describe('fix237: a subgoal serving a stale plan is stale', () => {
             assert.match(why, /^it serves ".+", which is stale: /);
         });
     }
-    it('live 3 Dec queue: every entry serving a legacy prerequisite drops; the top goal is taken next', () => {
+    it('live 3 Dec queue: every entry serving a legacy prerequisite drops; the top goal is taken next', async () => {
         const v = mkV({});
         stubGates(v);
         const mk = (task, parent) => { v.progress.decomposed[parent] = { subs: [...(v.progress.decomposed[parent]?.subs || []), task], skills: [], at: Date.now() }; };
@@ -86,7 +86,7 @@ describe('fix237: a subgoal serving a stale plan is stale', () => {
         for (const e of q) if (e.parent) mk(e.task, e.parent);
         const tasks = q.map(e => e.task);
         v.progress.subgoals = q;
-        const taken = v._nextSubgoal(v.observe());
+        const taken = await v._nextSubgoal(v.observe());
         assert.strictEqual(taken.task, 'Mine 10 stone');
         assert.strictEqual(v.progress.subgoals.length, 0);
         const dropped = v.progress.failed.map(f => f.replace(/ \(stale: .*/, ''));
