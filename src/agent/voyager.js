@@ -417,6 +417,16 @@ function approachGoal(task) {
     return { count: 1, item, items: [item], verb: 'approach' };
 }
 
+// fix230: goal verbs (countGoal / smeltGoal / growGoal / the Kill route) name the planner's routes (recipe_plan.js step
+// verbs): mining, chopping and gathering are collecting from a block; get and kill obtain from a mob or other source.
+// A verb outside the goal grammar is its own route (it matches nothing else).
+const PLANNER_ROUTE_OF_VERB = { mine: 'collect', collect: 'collect', gather: 'collect', chop: 'collect', craft: 'craft', smelt: 'smelt', cook: 'smelt', obtain: 'obtain', get: 'obtain', kill: 'obtain', grow: 'grow' };
+export function plannerRoute(verb) {
+    if (typeof verb !== 'string' || verb.length === 0) throw new Error(`[fix230] plannerRoute: verb required, got ${JSON.stringify(verb)}`);
+    const v = verb.toLowerCase();
+    return Object.hasOwn(PLANNER_ROUTE_OF_VERB, v) ? PLANNER_ROUTE_OF_VERB[v] : v;
+}
+
 // fix229 (audit #1, fix223 design): a mob is a loot SOURCE only while it is perceived present, read from the
 // current observation (observe().nearby_entities, the list _approachHolds verifies an approach against). The
 // permanent mobSightings memory (mob_sightings.json: names only, no position, no time) is a world fact for the
@@ -5330,15 +5340,20 @@ Use only c; no other globals.`;
         return obtainPlanner({
             registry: bot.registry,
             recipesOf: id => bot.recipesAll(id, null, true),
-            known: (item, src) => {
-                if (!memo.has(item)) memo.set(item, src.some(b => near.has(b)) || this._producers(item).length > 0);
-                return memo.get(item);
+            // fix230: evidence is per route. A collect is known when a source block is perceived or a collect run
+            //        proved the item; an obtain when an obtain/kill run proved it. Any learned producer used to count
+            //        (craftItem produces birch_planks), so "Collect 2 birch_planks" (no plank block exists) beat
+            //        crafting them from a log and "Craft 2 stick" chained "reach birch_planks" (live 3 Dec 17:1x GMT).
+            known: (item, src, verb) => {
+                const key = `${verb}:${item}`;
+                if (!memo.has(key)) memo.set(key, src.some(b => near.has(b)) || this._edgeProvenAs(item, verb));
+                return memo.get(key);
             },
             present: reachableBlock,
             // fix175 -> fix229: an entity loot source counts only while the mob is perceived in this observation
             // (mobPresent). The mobSightings memory stays the proposal gate's world fact and a prompt hint.
             mobSighted: (name) => this._mobPresent(state, name),
-            proven: item => Object.hasOwn(this.progress.recipeEdges, item) && this.progress.recipeEdges[item].status === 'proven',
+            proven: (item, verb) => this._edgeProvenAs(item, verb),   // fix230: verb null = any route
             edgeSuccess: (item, verb) => {
                 let byVerb = edgeMemo.get(item);
                 if (byVerb === undefined) { byVerb = new Map(); edgeMemo.set(item, byVerb); }
@@ -5385,12 +5400,20 @@ Use only c; no other globals.`;
         if (!Object.hasOwn(this.progress.recipeEdges, item)) return 1;
         const e = this.progress.recipeEdges[item];
         if (typeof e.task !== 'string' || typeof e.runs !== 'number' || typeof e.fails !== 'number') throw new Error(`[fix96] recipeEdges[${item}] is malformed: ${JSON.stringify(e)}`);
-        if (verb !== null) {
-            const g = this._resolveGoal(e.task);
-            const edgeVerb = Object.hasOwn(g, 'verb') ? String(g.verb).toLowerCase() : e.task.split(/\s+/)[0].toLowerCase();
-            if (edgeVerb !== verb) return 1;
-        }
+        if (verb !== null && this._edgeRoute(item) !== plannerRoute(verb)) return 1;
         return this._posteriorMean(e.runs - e.fails, e.fails);
+    }
+    // fix230: the planner route (collect / craft / smelt / obtain / grow) of the item's recorded producer edge
+    _edgeRoute(item) {
+        const e = this.progress.recipeEdges[item];
+        const g = this._resolveGoal(e.task);
+        return plannerRoute(Object.hasOwn(g, 'verb') ? String(g.verb).toLowerCase() : e.task.split(/\s+/)[0].toLowerCase());
+    }
+    // fix230: a run proved this item's producer edge on this route (verb null: on any route)
+    _edgeProvenAs(item, verb) {
+        if (!Object.hasOwn(this.progress.recipeEdges, item)) return false;
+        if (this.progress.recipeEdges[item].status !== 'proven') return false;
+        return verb === null || verb === undefined || this._edgeRoute(item) === plannerRoute(verb);
     }
     // fix96: furnace recipes are not in the game data. A "Smelt N <in> into N <out>" goal that succeeded is a learned edge in -> out.
     // fix100: one pass, grouped by output. Set insertion order matches the old per-item scan (Object.entries order, first input kept).
