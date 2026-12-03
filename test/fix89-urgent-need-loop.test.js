@@ -86,6 +86,7 @@ function childFailTrace() {
 function mkV({ vitals, food = 17, health = 18, skillsList }) {
     const v = Object.create(Voyager.prototype);
     v.mobSightings = { has: () => true };   // fix175: this fixture treats every mob as sighted
+    v._mobPresent = () => true;   // fix229: and every mob is perceived now (a source)
     const bot = {
         health, food,
         game: { maxHealth: 20, maxFood: 20 },

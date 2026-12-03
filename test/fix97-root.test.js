@@ -51,6 +51,7 @@ function mkV(progress) {
     v._saveProgress = () => {};
     v._producers = () => [];
     v.mobSightings = { has: () => true };   // fix175: this fixture treats every mob as sighted
+    v._mobPresent = () => true;   // fix229: and every mob is perceived now (a source)
     v.slotEffects = { effect: () => null };
     return v;
 }

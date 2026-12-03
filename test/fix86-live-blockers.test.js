@@ -106,6 +106,7 @@ describe('fix86: contracts are validated against the snapshot shape', () => {
     const v = () => {
         const x = Object.create(Voyager.prototype);
         x.mobSightings = { has: () => true };   // fix175: this fixture treats every mob as sighted
+        x._mobPresent = () => true;   // fix229: and every mob is perceived now (a source)
         x.agent = { bot: { registry } };
         return x;
     };
@@ -160,6 +161,7 @@ describe('fix86: a generic description is not a subgoal, and a self-decompositio
     it('craftItem\'s task "Craft N of an item" cannot become the subgoal for iron_pickaxe', () => {
         const v = Object.create(Voyager.prototype);
         v.mobSightings = { has: () => true };   // fix175: this fixture treats every mob as sighted
+        v._mobPresent = () => true;   // fix229: and every mob is perceived now (a source)
         v.skills = [{ name: 'craftItem', task: 'Craft N of an item', code: 'async function craftItem(bot) { return false; }', effects: ['iron_pickaxe'], consumes: {}, demoted: false, candidate: false, mergedInto: null }];
         v.npGraph = null;
         v._boltzmann = list => list[0];
@@ -170,6 +172,7 @@ describe('fix86: a generic description is not a subgoal, and a self-decompositio
     it('a subgoal whose task is the parent task throws', () => {
         const v = Object.create(Voyager.prototype);
         v.mobSightings = { has: () => true };   // fix175: this fixture treats every mob as sighted
+        v._mobPresent = () => true;   // fix229: and every mob is perceived now (a source)
         v.progress = { subgoals: [], decomposed: {}, failed: [], blockers: [], recipeEdges: {}, goalStats: {} };
         v._curSub = null;
         v._saveProgress = () => {};
@@ -186,6 +189,7 @@ describe('fix86: a trial cannot drop the reported need', () => {
     it('a collectBlock candidate that returns 0 without the marker is rejected and not kept', () => {
         const v = Object.create(Voyager.prototype);
         v.mobSightings = { has: () => true };   // fix175: this fixture treats every mob as sighted
+        v._mobPresent = () => true;   // fix229: and every mob is perceived now (a source)
         const incumbent = Voyager.SEEDED_PRIMITIVES.find(p => p.name === 'collectBlock').code;
         const candidateCode = 'async function collectBlock(bot, blockType, num) { log(bot, "No oak_log nearby"); return 0; }';
         v.skills = [{ name: 'collectBlock', code: incumbent, deps: [], candidate: { code: candidateCode, deps: [], task: 'Collect 1 oak_log' } }];
@@ -212,6 +216,7 @@ describe('fix86: coal\'s tool comes from harvestTools', () => {
         assert.ok(!plan.plan.includes('Craft 1 iron_pickaxe'), plan.plan.join(' > '));
         const v = Object.create(Voyager.prototype);
         v.mobSightings = { has: () => true };   // fix175: this fixture treats every mob as sighted
+        v._mobPresent = () => true;   // fix229: and every mob is perceived now (a source)
         v.progress = { subgoals: [], decomposed: {}, failed: [], blockers: [], recipeEdges: {}, goalStats: {} };
         v._curSub = null;
         v._saveProgress = () => {};
@@ -231,6 +236,7 @@ describe('fix86: underground, no logs, the chain reaches a log through a learned
     it('from (-125, 43, 61) with the live inventory, Collect oak_log chains to reach oak_log and then collects it', async () => {
         const v = Object.create(Voyager.prototype);
         v.mobSightings = { has: () => true };   // fix175: this fixture treats every mob as sighted
+        v._mobPresent = () => true;   // fix229: and every mob is perceived now (a source)
         const inv = { ...LIVE_INV };
         const nearby = [];
         const position = { x: -125, y: 43, z: 61 };
