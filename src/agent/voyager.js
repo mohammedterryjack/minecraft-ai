@@ -5817,6 +5817,7 @@ Use only c; no other globals.`;
         if (typeof item !== 'string') throw new Error(`[fix91b] need resolved to no item: ${JSON.stringify(n)}`);
         if (item.length === 0) throw new Error(`[fix91b] need resolved to no item: ${JSON.stringify(n)}`);
         const out = { item, count: n.count, reason: n.reason, source: n.source, selector };
+        out.from = structuredClone(n);   // fix236: the need as reported, before this state's choice of item (re-planned later)
         if (typeof n.owner === 'string') out.owner = n.owner;
         return out;
     }
@@ -5847,7 +5848,8 @@ Use only c; no other globals.`;
         }
         if (!resolved.length) return false;
         const desc = resolved.map(n => `${n.count} ${n.item} (${n.reason}, ${n.source})`).join(', ');
-        if (cur !== null && cur.retry === true && cur.prereq === true) {
+        // fix236: a retry whose queued prerequisites were dropped as stale never ran them; it plans again from this state
+        if (cur !== null && cur.retry === true && cur.prereq === true && cur.replan !== true) {
             console.log(`!!! [backchain] LOUD: "${task}" still lacks ${desc} after its prerequisite subgoals ran; not re-queued`);
             this._recordGoalOutcome(task, false, `prerequisite still missing: ${desc}`);
             return true;
@@ -5895,11 +5897,14 @@ Use only c; no other globals.`;
             // fix84: descendants of a slot need see 'slot' on the chain, so the logs a chest needs notice the loop
             const entryChain = sb.need.reason === 'slot' ? [...below, 'slot'] : below;
             const entry = { task: sb.task, parent: task, depth: depth + 1, chain: entryChain, edge: sb.edge };
+            // fix236: where this subgoal came from (the need as reported and the goal it serves), so it can be
+            //         re-derived from the state it is popped in instead of trusting the plan of the state it was made in
+            if (sb.need && sb.need.from) entry.plan = { for: task, need: sb.need.from, below: entryChain };
             if (sb.slotRequest) entry.slotRequest = sb.slotRequest;
             const t = target(sb.need, sb.task);
             if (t !== null) entry.atLeast = t;
             return entry;
-        }), { task, retry: true, prereq: true, depth, chain: retryChain });
+        }), { task, retry: true, prereq: true, depth, chain: retryChain, ...(cur !== null && cur.plan ? { plan: cur.plan } : {}) });
         // fix47's curriculum blockers, now from the structured needs (was the "Cannot break X" critic text); fix83: resolved once
         //        the bot HOLDS what the goal needs (held at the failure + shortfall), not once it holds the shortfall.
         //        fix84: a slot's count is how many more will not fit, not an absolute stack to hold.
@@ -7515,6 +7520,33 @@ Reply ONLY with JSON: {"subgoals": ["...", "..."]}`;
     // fix91: why this head cannot run, from the task text and the recorded state. null means it can run.
     // A child of a backed-off parent is not stale: the child is the decomposition. Only a retry of the
     // parent itself is removed, and only when the learned posterior backs that goal off in this state.
+    // fix236: a queued prerequisite is the planner's answer for a need in the state it was planned in. Plans made
+    //         under older evidence (a mob sighting, a learned skill's task text, other items held) outlived the evidence
+    //         and the code that made them (live 3 Dec: "Kill 2 iron_golem" for iron_pickaxe and "Craft 1 iron_pickaxe"
+    //         for "Mine 10 stone" were still queued after fix229/fix232). At pop time the need is planned again from the
+    //         current state with the same pipeline (_resolveChainedNeed -> _subgoalForNeed); a different task, a need
+    //         that is met, or no way at all makes the entry stale, and the goal it serves plans again. A backchain
+    //         prerequisite with no recorded need cannot be re-derived, so it is stale for the same reason.
+    //         Returns the reason it is stale, or null.
+    _replannedSubgoal(it, state) {
+        const backchained = Array.isArray(it.chain) && it.depth > 0 && (it.retry !== true || it.prereq === true);
+        if (!it.plan) return backchained ? 'a prerequisite with no recorded need cannot be re-derived from the current state' : null;
+        const { for: goalTask, need, below } = it.plan;
+        if (typeof goalTask !== 'string' || !need || !Array.isArray(below)) throw new Error(`[fix236] malformed subgoal plan: ${JSON.stringify(it.plan)}`);
+        if (need.reason === 'slot') return null;   // a slot action is not a planner answer (fix84)
+        const goal = this._resolveGoal(goalTask);
+        let now;
+        try {
+            const picked = this._resolveChainedNeed(need, state.inventory, state, goal, goalTask);
+            const sb = this._subgoalForNeed(picked, state, goalTask, below);
+            if (sb.met === true) return `its need (${this._needKey(picked)}) is met in the current state`;
+            now = sb.task;
+        } catch (err) {
+            if (err && err.noAcyclicWay === true) return `the planner has no way to its need from the current state`;
+            throw err;
+        }
+        return now === it.task ? null : `the planner now serves this need of "${goalTask}" with "${now}"`;
+    }
     _staleSubgoal(it, state) {
         if (it === null || typeof it !== 'object') throw new Error(`[fix91] subgoal entry must be an object, got ${JSON.stringify(it)}`);
         if (typeof it.task !== 'string' || it.task.length === 0) return 'empty task';
@@ -7529,6 +7561,8 @@ Reply ONLY with JSON: {"subgoals": ["...", "..."]}`;
         try { g = this._resolveGoal(task); }
         finally { this._curSub = prevSub; }
         if (g.kind === 'invalid') return g.why;
+        const replanned = this._replannedSubgoal(it, state);
+        if (replanned !== null) return replanned;
         const retry = it.retry === true;
         if (!retry && typeof it.parent === 'string' && it.parent.length > 0) {
             const parent = it.parent;
@@ -7565,6 +7599,8 @@ Reply ONLY with JSON: {"subgoals": ["...", "..."]}`;
         const q = this.progress.subgoals;
         if (!Array.isArray(q) || q.length === 0 || q[0] !== it) throw new Error(`[fix91] cannot drop subgoal ${JSON.stringify(it && it.task)}: it is not the queue head`);
         q.shift();
+        // fix236: the goal this prerequisite served did not get it; when that goal is retried it plans again
+        if (it.plan) for (const e of q) if (e.retry === true && e.task === it.plan.for) e.replan = true;
         if (!Array.isArray(this.progress.failed)) throw new Error('[fix91] progress.failed must be an array');
         this.progress.failed.push(`${it.task} (stale: ${why})`);
         this._saveProgress();
