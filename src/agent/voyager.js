@@ -3553,20 +3553,36 @@ Use only c; no other globals.`;
         const st = await this.agent.coder._stageCode(e.code, { ...this._coderStageOpts(e.code, names), lintOnly: true });
         return await this.agent.coder._lintCode(st.src_lint_copy, st.preludeLines);
     }
+    // fix234: what one skill's API lint depends on: the current signature of every API name its code calls (a called name
+    // that is not an API function is recorded as absent). Adding or changing an API function the skill does not call
+    // cannot change its lint. Live 3 Dec 18:17: fix233 added getLoadedRadius, the whole-API hash changed, and the first
+    // step re-linted all ~1,500 learned skills one by one (754+ stagings, 10+ min, no step end).
+    _apiUseSignature(e) {
+        if (typeof e?.code !== 'string') throw new Error(`[fix234] API use signature needs the skill code (${e?.name})`);
+        const api = getBareAPI();
+        const called = [...new Set(e.code.match(/[A-Za-z_$][\w$]*(?=\s*\()/g) || [])].sort();
+        return this._skillHash({ code: called.map(n => (Object.hasOwn(api.byName, n) ? api.byName[n].sig : `${n}: absent`)).join('\n') });
+    }
+    // fix234: a clean lint stays clean while the skill and the signatures it calls are unchanged. A clean entry with no
+    // recorded use signature was linted under prior.api, so it holds only while that whole API is unchanged.
+    _apiLintStillClean(prior, api, e, h) {
+        if (!prior || prior.clean?.[e.name] !== h) return false;
+        const use = prior.uses?.[e.name];
+        return use === undefined ? prior.api === api : use === this._apiUseSignature(e);
+    }
     async _queueApiLintRepairs() {
         const api = this._apiSignature();
         const prior = this.progress.apiLint;
-        const clean = prior && prior.api === api ? prior.clean : {};
+        const clean = {}, uses = {};
         const seeded = new Set(Voyager.SEEDED_PRIMITIVES.map(p => p.name));   // repo-owned, linted by the tests
         let linted = 0; const broken = [];
         for (const e of this.skills) {
             if (seeded.has(e.name) || e.mergedInto) continue;
             const h = this._skillHash(e);
-            if (clean[e.name] === h) continue;
+            if (this._apiLintStillClean(prior, api, e, h)) { clean[e.name] = h; uses[e.name] = this._apiUseSignature(e); continue; }
             const lint = await this._apiLintOf(e);
             linted++;
-            if (!lint) { clean[e.name] = h; continue; }
-            delete clean[e.name];
+            if (!lint) { clean[e.name] = h; uses[e.name] = this._apiUseSignature(e); continue; }
             broken.push(e.name);
             const evidence = apiLintEvidence(e.name, lint);
             // fix71: the lint result rides on the queue entry (API hash + skill hash), so _repair can tell the maturity gate
@@ -3586,7 +3602,7 @@ Use only c; no other globals.`;
             this._repairQueue = rq;
             console.log(`[api-lint] QUEUED REPAIR of ${e.name}: it does not lint against the current built-in API`);
         }
-        this.progress.apiLint = { api, clean };
+        this.progress.apiLint = { api, clean, uses };
         this._saveProgress();
         console.log(`[api-lint] API ${api}: linted ${linted} learned skill(s), ${broken.length} need repair${broken.length ? ` (${broken.join(', ')})` : ''}`);
         return broken;
@@ -8557,7 +8573,8 @@ IMPORTANT: All functions use bare names. Do NOT write skills.goToPosition - writ
             const api = this._apiSignature(), lint = await this._apiLintOf(e);
             if (!lint) {
                 console.log(`[api-lint] repair of ${e.name} dropped: it lints against the current API ${api} (queued under API ${q.apiLint.api})`);
-                this.progress.apiLint = { api, clean: { ...(this.progress.apiLint?.api === api ? this.progress.apiLint.clean : {}), [e.name]: this._skillHash(e) } };
+                const p = this.progress.apiLint;
+                this.progress.apiLint = { api: p?.api ?? api, clean: { ...(p?.clean || {}), [e.name]: this._skillHash(e) }, uses: { ...(p?.uses || {}), [e.name]: this._apiUseSignature(e) } };   // fix234
                 this._saveProgress();
                 return false;
             }
