@@ -127,17 +127,29 @@ describe('fix74: effect evidence', () => {
     });
 });
 
-describe('fix74: the practice cap is learned per skill', () => {
+describe('fix74/fix224: run durations are learned per skill; practice has no duration cap', () => {
     it('durations come from calls that returned on their own; interrupted or unfinished calls are not samples', () => {
         const s = { name: 'a' }, t = { name: 't' };
         const { v } = mkPracticeV([s, t], async () => {});
         v._learnRunDurations([{ name: 'a', t0: 0, t1: 700 }, { name: 'a', t0: 0, t1: 300 }, { name: 'a', t0: 0, t1: 9000, intr: true }, { name: 'a', t0: 0 }, { name: 'getNearestBlock', t0: 0, t1: 5 }]);
         assert.deepStrictEqual(s.runMs, { n: 2, max: 700 });
-        assert.strictEqual(v._practiceBound(s), 700);
-        assert.strictEqual(v._practiceBound(t), null, 'no observation: no cap');
+        assert.strictEqual(Object.hasOwn(t, 'runMs'), false, 'no observation: no sample');
         assert.throws(() => v._learnRunDurations(null), /no trace/);
     });
-    it('a run past its learned bound is interrupted (skill AND pathfinder), awaited, and counted as a failure', async () => {
+    it('fix224: a run longer than every earlier run is not cut; it returns, is judged, and widens the learned duration', async () => {
+        // live 29 Nov-3 Dec: 31 of 63 practice failures were "cut at its learned bound" (1ms, 23ms, 78ms from n=1 samples), then DEMOTE
+        const s = { ...live(), runMs: { n: 1, max: 1 } };
+        const { v, calls } = mkPracticeV([s], async b => {
+            await new Promise(r => setTimeout(r, 30));   // longer than the one earlier run
+            b.__psnTrace.push(rootRec(s.name, { t0: 0, t1: 30, from: { x: -25, y: 69, z: 70 }, to: { x: -30, y: 69, z: 70 } }));
+        });
+        const r = await v._runPracticeSkill(s);
+        assert.doesNotMatch(r.detail, /cut at/);
+        assert.strictEqual(calls.interrupts, 0, 'nothing interrupted the run');
+        assert.deepStrictEqual(s.runMs, { n: 2, max: 30 }, 'the longer run is a duration sample');
+        assert.deepStrictEqual([s.stats.success, s.stats.fail], r.ok === null ? [1, 0] : r.ok ? [2, 0] : [1, 1], 'only the run\'s own verdict is recorded');
+    });
+    it('fix224: a long-running skill is stopped only by the code-model abort, which is no verdict even with a learned duration', async () => {
         const s = { ...live(), runMs: { n: 3, max: 40 } };
         let returned = false;
         const { v, calls } = mkPracticeV([s], async b => {
@@ -145,16 +157,18 @@ describe('fix74: the practice cap is learned per skill', () => {
             await new Promise(resolve => { const stop = b.pathfinder.stop; b.pathfinder.stop = () => { stop(); resolve(); }; });
             returned = true;
         });
-        const r = await v._runPracticeSkill(s);
-        assert.strictEqual(r.ok, false);
-        assert.match(r.detail, /cut at its learned bound 40ms/);
+        const p = v._runPracticeSkill(s);
+        await new Promise(r => setTimeout(r, 100));   // well past the learned 40ms
+        assert.strictEqual(calls.interrupts, 0, 'not cut at the learned duration');
+        v._stopIdlePractice();
+        assert.strictEqual(await p, null);
         assert.strictEqual(calls.interrupts, 1);
         assert.strictEqual(calls.sources[0].kind, 'practice', 'fix75: the interrupt names its source');
         assert.strictEqual(calls.pathfinderStops, 1, 'the movement it set going was stopped');
         assert.strictEqual(returned, true, 'the skill returned before the slot was given back (fix70 awaiting)');
-        assert.deepStrictEqual([s.stats.success, s.stats.fail], [1, 1]);
+        assert.deepStrictEqual([s.stats.success, s.stats.fail], [1, 0], 'the abort is not the skill\'s fault');
         assert.strictEqual(v.agent.bot.interrupt_code, false);
-        assert.deepStrictEqual(s.runMs, { n: 3, max: 40 }, 'a cut run is not a duration sample');
+        assert.deepStrictEqual(s.runMs, { n: 3, max: 40 }, 'an interrupted run is not a duration sample');
     });
     it('a skill with no observed duration is uncapped: it runs until the code-model call completes, and the abort is no verdict', async () => {
         const s = live();
@@ -193,11 +207,11 @@ describe('fix74 on fix76: an unmet precondition is no verdict in practice either
 
 describe('fix74: no magic timers or fallbacks in practice', () => {
     const body = (start, end) => SRC.slice(SRC.indexOf(start), SRC.indexOf(end, SRC.indexOf(start))).split('\n').map(l => l.replace(/\s\/\/ .*$/, '')).join('\n');   // code only
-    it('the practice loop and run have no sleeps; the only timer is the learned bound', () => {
+    it('the practice loop and run have no sleeps or timers (fix224: no duration cap)', () => {
         const loop = body('    async _startIdlePractice(callNum) {', '    _armPracticeAbort() {');
         const run = body('    async _runPracticeSkill(skill) {', '    // ---------- automatic curriculum ----------');
         assert.doesNotMatch(loop, /setTimeout|setInterval|\b\d{3,}\b/);
-        assert.deepStrictEqual(run.match(/setTimeout\([^;]*;/g), ["setTimeout(() => resolve({ kind: 'cut' }), bound);"]);
+        assert.doesNotMatch(run, /setTimeout|setInterval|kind: 'cut'/);
         assert.doesNotMatch(run, /maxPracticeMs|10000/);
     });
     it('a session with no eligible skill ends at once instead of pausing', async () => {
