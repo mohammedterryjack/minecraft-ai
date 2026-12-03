@@ -4,7 +4,7 @@ import * as skills from '../agent/library/skills.js';
 import * as world from '../agent/library/world.js';
 import pf from 'mineflayer-pathfinder';
 
-export const TIMEOUT_MIN = { collect: 4, craft: 1.5, smelt: 4, find: 4, kill: 2.5, eat: 0.5, shelter: 9, retreat: 1, tossJunk: 1 };
+export const TIMEOUT_MIN = { collect: 4, craft: 1.5, smelt: 4, find: 4, kill: 2.5, eat: 0.5, shelter: 9, retreat: 1, tossJunk: 1.5, relocate: 5 };
 
 // Ores live underground: a "find" for them digs down toward their band instead of walking the surface.
 const ORE_Y = { coal_ore: 40, iron_ore: 16, deepslate_iron_ore: 0, copper_ore: 40, gold_ore: -10, deepslate_gold_ore: -16, redstone_ore: -40, deepslate_redstone_ore: -50, diamond_ore: -54, deepslate_diamond_ore: -54, lapis_ore: 0, deepslate_lapis_ore: -20, deepslate_coal_ore: 0 };
@@ -36,7 +36,7 @@ async function exploreHop(bot, mem, hop = 40) {
 }
 
 import { scanNearby } from './perception.js';
-import { familyOf } from './harness.js';
+import { familyOf, isJunk } from './harness.js';
 
 const dimOf = (bot) => String(bot.game && bot.game.dimension || 'overworld').replace('minecraft:', '');
 
@@ -91,7 +91,7 @@ export async function actCollect(bot, step, gd) {
     if (/_log$/.test(step.item)) n = Math.max(n, 3);   // logs: collect a few at once (each tree trip is costly)
     if (step.item === 'cobblestone') n = Math.max(n, 3);
     const ok = await skills.collectBlock(bot, target, Math.min(n, 16));
-    await skills.pickupNearbyItems(bot).catch(() => {});
+    await pickupUseful(bot, step.item).catch(() => {});
     return { detail: `collectBlock(${target}, ${Math.min(n, 16)}) -> ${ok}` };
 }
 
@@ -107,7 +107,7 @@ export async function actSmelt(bot, step) {
 
 export async function actKill(bot, step) {
     const ok = await skills.attackNearest(bot, step.entity, true);
-    await skills.pickupNearbyItems(bot).catch(() => {});
+    await pickupUseful(bot, step.item).catch(() => {});
     return { detail: `attackNearest(${step.entity}) -> ${ok}` };
 }
 
@@ -127,8 +127,45 @@ export async function actRetreat(bot) {
 }
 
 export async function actTossJunk(bot, step) {
-    const ok = await skills.discard(bot, step.item, step.count);
-    return { detail: `discard(${step.item}, ${step.count}) -> ${ok}` };
+    const items = step.items || [{ item: step.item, count: step.count }];
+    const res = [];
+    for (const i of items) { res.push(`${i.item}:${await skills.discard(bot, i.item, i.count)}`); if (bot.interrupt_code) break; }
+    // Walk away from the pile before the 2 s pickup delay ends, so it is not re-collected.
+    const moved = await walkAway(bot, 10).catch(() => false);
+    return { detail: `discard ${res.join(' ')}; walked away ${moved}` };
 }
 
-export const ACTIONS = { find: actFind, collect: actCollect, craft: actCraft, smelt: actSmelt, kill: actKill, eat: actEat, shelter: actShelter, retreat: actRetreat, tossJunk: actTossJunk };
+async function walkAway(bot, dist) {
+    const p = bot.entity.position;
+    const ang = (bot.entity.yaw || 0) + Math.PI;   // behind the facing (tosses go forward)
+    const x = Math.round(p.x - Math.sin(ang) * dist), z = Math.round(p.z - Math.cos(ang) * dist);
+    return skills.goToGoal(bot, new pf.goals.GoalNearXZ(x, z, 3));
+}
+
+export async function actRelocate(bot, step, mem) {
+    const from = bot.entity.position.clone();
+    for (let i = 0; i < 3 && bot.entity.position.distanceTo(from) < (step.dist || 120); i++) {
+        await exploreHop(bot, mem, Math.round((step.dist || 120) / 2)).catch(() => false);
+        if (bot.interrupt_code) break;
+    }
+    return { detail: `moved ${Math.round(bot.entity.position.distanceTo(from))} blocks` };
+}
+
+// Pick up only useful drops near the bot (the step's own item or anything the harness keeps); junk stays on the floor.
+export async function pickupUseful(bot, want = null) {
+    let got = 0;
+    for (let i = 0; i < 8; i++) {
+        const e = bot.nearestEntity(x => x.name === 'item' && x.isValid && x.position.distanceTo(bot.entity.position) < 8 && (() => {
+            const d = typeof x.getDroppedItem === 'function' ? x.getDroppedItem() : null;
+            return d && d.name && (d.name === want || !isJunk(d.name));
+        })());
+        if (!e) break;
+        await skills.goToGoal(bot, new pf.goals.GoalNear(e.position.x, e.position.y, e.position.z, 0.5)).catch(() => false);
+        await new Promise(r => setTimeout(r, 250));
+        got++;
+        if (bot.interrupt_code) break;
+    }
+    return got;
+}
+
+export const ACTIONS = { find: actFind, collect: actCollect, craft: actCraft, smelt: actSmelt, kill: actKill, eat: actEat, shelter: actShelter, retreat: actRetreat, tossJunk: actTossJunk, relocate: actRelocate };

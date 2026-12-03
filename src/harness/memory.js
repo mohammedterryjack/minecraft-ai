@@ -10,6 +10,15 @@ import path from 'node:path';
 export const HARNESS_VERSION = 1;
 const DECAY_PER_DAY = 0.98;
 const MAX_POS_PER_BLOCK = 20;
+// Evidence cap: a+b never exceeds this, so recent outcomes always move p and no loop can pin an edge at p~1
+// (live 22:35: thousands of no-progress TRUE finds made find:deepslate_coal_ore look certain).
+export const MAX_EVIDENCE = 40;
+
+export function capEvidence(s) {
+    const tot = s.a + s.b;
+    if (tot > MAX_EVIDENCE) { const f = (MAX_EVIDENCE - 2) / (tot - 2); s.a = 1 + (s.a - 1) * f; s.b = 1 + (s.b - 1) * f; }
+    return s;
+}
 
 export class HarnessMemory {
     constructor(dir, { now = () => Date.now() } = {}) {
@@ -22,6 +31,7 @@ export class HarnessMemory {
             if (d && typeof d === 'object') this.data = Object.assign(this.data, d);
             if (d.version !== HARNESS_VERSION) this._discount(0.5);   // a new harness version halves old evidence
             this.data.version = HARNESS_VERSION;
+            for (const st of Object.values(this.data.stats)) capEvidence(st);
         }
     }
     save() {
@@ -43,6 +53,7 @@ export class HarnessMemory {
         if (verdict !== 'TRUE' && verdict !== 'FALSE') return;   // UNKNOWN never counts
         const s = this._stat(`${action}:${target}`);
         if (verdict === 'TRUE') s.a += 1; else s.b += 1;
+        capEvidence(s);
         s.n += 1; s.secs = s.secs ? s.secs * 0.8 + secs * 0.2 : secs;
     }
     successRate(action, target) { const s = this._stat(`${action}:${target}`); return s.a / (s.a + s.b); }

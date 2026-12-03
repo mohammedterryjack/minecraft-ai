@@ -33,7 +33,10 @@ export function verify(step, before, after, run) {
         case 'eat':
             ok = after.food > before.food || gain(step.item) < 0; break;
         case 'tossJunk':
-            ok = gain(step.item) < 0; break;
+            // Verified after the walk-away: the tossed items must still be gone (not re-collected).
+            ok = (step.items || [{ item: step.item }]).every(i => gain(i.item) < 0); break;
+        case 'relocate':
+            ok = !!(before.pos && after.pos && before.pos.distanceTo(after.pos) >= (step.dist || 100) / 3); gained = ok ? 1 : 0; break;
         case 'shelter':
             // shelterNow reports whether it enclosed the bot; a false return or lost health is a real failure.
             ok = !/shelterNow -> false/.test((run && run.output) || '') && after.health >= before.health; break;
