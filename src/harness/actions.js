@@ -35,32 +35,41 @@ async function exploreHop(bot, mem, hop = 40) {
     return skills.goToGoal(bot, new pf.goals.GoalNearXZ(x, z, 6));
 }
 
+import { scanNearby } from './perception.js';
+
 export async function actFind(bot, step, mem) {
     const isEntity = step.kind === 'entity';
-    const seen = () => isEntity ? nearestEntity(bot, step.target, 32) : nearestBlock(bot, step.target, 48);
-    if (seen()) return { detail: 'already in sight' };
+    let lastSeen = null;
+    const seenAsync = async () => {
+        if (isEntity) return nearestEntity(bot, step.target, 32);
+        const m = await scanNearby(bot, { r: 24, dy: 12 });
+        lastSeen = m.get(step.target) || null;
+        if (lastSeen) mem.rememberBlock(step.target, lastSeen.pos);
+        return lastSeen;
+    };
+    if (await seenAsync()) return { detail: 'already in sight' };
     if (!isEntity) {
         const known = mem.knownBlock(step.target, bot.entity.position, 256);
         if (known) {
             await skills.goToGoal(bot, new pf.goals.GoalNear(known.x, known.y, known.z, 3));
-            if (seen()) return { detail: `went to remembered ${step.target} at ${known.x},${known.y},${known.z}` };
+            if (await seenAsync()) return { detail: `went to remembered ${step.target} at ${known.x},${known.y},${known.z}` };
             mem.forgetBlockNear(step.target, known);   // verified empty visit -> depleted
         }
         const oreY = ORE_Y[step.target];
         if (oreY !== undefined && bot.entity.position.y > oreY + 4) {
-            for (let i = 0; i < 6 && !seen() && bot.entity.position.y > oreY; i++) {
+            for (let i = 0; i < 6 && !(await seenAsync()) && bot.entity.position.y > oreY; i++) {
                 const ok = await skills.digDown(bot, 8);
                 if (bot.interrupt_code) break;
                 if (!ok) break;
             }
-            if (seen()) return { detail: `dug down to y ${Math.floor(bot.entity.position.y)}` };
+            if (await seenAsync()) return { detail: `dug down to y ${Math.floor(bot.entity.position.y)}` };
         }
     }
-    for (let i = 0; i < 4 && !seen(); i++) {
+    for (let i = 0; i < 4 && !(await seenAsync()); i++) {
         await exploreHop(bot, mem);
         if (bot.interrupt_code) break;
     }
-    return { detail: seen() ? 'found' : 'not found after exploring' };
+    return { detail: (await seenAsync()) ? 'found' : 'not found after exploring' };
 }
 
 export async function actCollect(bot, step, gd) {

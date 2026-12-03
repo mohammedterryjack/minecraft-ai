@@ -12,6 +12,7 @@ import { HarnessMemory } from './memory.js';
 import { nextLadderGoal, ladderDone, LADDER, NIGHT } from './curriculum.js';
 import { ACTIONS, TIMEOUT_MIN, nearestBlock, nearestEntity } from './actions.js';
 import { verify } from './verify.js';
+import { scanNearby } from './perception.js';
 import { setBotApiDurationStore } from '../utils/bot_api_timing.js';
 import { setCallDurationStore } from '../models/call_durations.js';
 import { setMovementStore } from '../utils/movement_model.js';
@@ -21,7 +22,10 @@ const PARK_MS = 15 * 60 * 1000;
 const BAN_MS = 10 * 60 * 1000;
 const BAD_FOOD = new Set(['rotten_flesh', 'spider_eye', 'poisonous_potato', 'pufferfish', 'suspicious_stew', 'chorus_fruit']);
 const JUNK = new Set(['dirt', 'gravel', 'andesite', 'diorite', 'granite', 'tuff', 'cobbled_deepslate', 'rotten_flesh', 'wheat_seeds', 'netherrack', 'sand', 'red_sand', 'dandelion', 'poppy', 'short_grass', 'kelp', 'calcite', 'dripstone_block', 'pointed_dripstone', 'flint', 'sandstone', 'mud', 'clay_ball']);
+const FOOD_ANIMALS = ['cow', 'pig', 'sheep', 'chicken', 'rabbit', 'mooshroom'];
+const FOOD_OF = { cow: 'beef', pig: 'porkchop', sheep: 'mutton', chicken: 'chicken', rabbit: 'rabbit', mooshroom: 'beef' };
 const FOOD_GOALS = ['cooked_beef', 'cooked_porkchop', 'cooked_mutton', 'cooked_chicken', 'beef', 'porkchop', 'mutton', 'chicken', 'bread', 'cooked_cod', 'cooked_salmon'];
+const REMEMBER = /(_log|_ore|crafting_table|furnace|chest|_bed|obsidian|lava|water|sand|gravel|clay)$/;
 const HOSTILE = /^(zombie|husk|drowned|skeleton|stray|spider|cave_spider|creeper|witch|pillager|vindicator|slime|phantom|enderman_angry|bogged|breeze)$/;
 
 function rotateLog(fp, max, keep) {
@@ -92,31 +96,37 @@ export class Harness {
     }
 
     // ---- perception -------------------------------------------------------------------------------------------
-    snapshot() {
+    async snapshot() {
         const bot = this.agent.bot;
-        const presentCache = new Map();
         const mem = this.mem;
         const dim = String(bot.game && bot.game.dimension || 'overworld').replace('minecraft:', '');
-        const s = {
+        const t0 = Date.now();
+        const blocks = await scanNearby(bot, { r: 24, dy: 12 });
+        const scanMs = Date.now() - t0;
+        if (scanMs > 3000) console.log(`[harness] slow scan ${scanMs} ms`);
+        const here = bot.entity.position;
+        for (const [name, v] of blocks) if (REMEMBER.test(name)) mem.rememberBlock(name, v.pos, dim);
+        const ents = new Map();
+        for (const e of Object.values(bot.entities)) {
+            if (!e || e === bot.entity || !e.name || !e.position) continue;
+            const d = e.position.distanceTo(here);
+            if (d <= 32 && (!ents.has(e.name) || d < ents.get(e.name))) ents.set(e.name, d);
+        }
+        const within = (name, rad) => { const v = blocks.get(name); return !!v && v.d2 <= rad * rad; };
+        return {
             inv: world.getInventoryCounts(bot),
-            pos: bot.entity.position.clone(),
+            pos: here.clone(),
             food: bot.food, health: bot.health,
             time: bot.time ? bot.time.timeOfDay : 0,
-            dim,
+            dim, scanMs,
             emptySlots: bot.inventory.emptySlotCount(),
-            present: (b) => {
-                if (presentCache.has(b)) return presentCache.get(b);
-                const blk = nearestBlock(bot, b, 32);
-                if (blk) mem.rememberBlock(b, blk.position, dim);
-                presentCache.set(b, !!blk);
-                return !!blk;
-            },
-            known: (b) => !!mem.knownBlock(b, bot.entity.position, 256, dim),
-            stationNear: (name) => !!nearestBlock(bot, name, 12),
-            entityNear: (name) => !!nearestEntity(bot, name, 32),
-            sees: (kind, target) => kind === 'entity' ? !!nearestEntity(bot, target, 32) : !!nearestBlock(bot, target, 48),
+            blocks, ents,
+            present: (b) => within(b, 32),
+            known: (b) => !!mem.knownBlock(b, here, 256, dim),
+            stationNear: (name) => within(name, 12),
+            entityNear: (name) => ents.has(name),
+            sees: (kind, target) => kind === 'entity' ? ents.has(target) : within(target, 48),
         };
-        return s;
     }
 
     _banned(kind, target) { const u = this.bans.get(`${kind}:${target}`); return u !== undefined && u > Date.now(); }
@@ -138,7 +148,14 @@ export class Harness {
         if (state.food <= 14) {
             const edible = this._bestFood(state.inv, state.food);
             if (edible) return { step: { action: 'eat', item: edible, target: edible }, why: `food ${state.food}/20` };
-            if (state.food <= 10) {
+            // An animal in sight is food now; otherwise only go looking when hunger is serious (<= 6), so a food
+            // search in a barren biome does not starve the tech tree (live 21:40: food 8 -> "find cow" on a snowy beach).
+            const animal = FOOD_ANIMALS.find(a => state.entityNear(a) && !this._banned('kill', a));
+            if (state.food <= 12 && animal) {
+                const item = FOOD_OF[animal];
+                return { step: { action: 'kill', entity: animal, item, count: 1 }, why: `food ${state.food}/20, ${animal} in sight` };
+            }
+            if (state.food <= 6) {
                 const g = this._foodGoal(state);
                 if (g) return { goal: g, why: `food ${state.food}/20, no food held` };
             }
@@ -184,7 +201,7 @@ export class Harness {
     // ---- one step ------------------------------------------------------------------------------------------------
     async step() {
         const bot = this.agent.bot;
-        const state = this.snapshot();
+        const state = await this.snapshot();
         let goal = null, step = null, why = '';
         const surv = this.survivalStep(state);
         if (surv && surv.step) { step = surv.step; why = surv.why; goal = { key: `survive:${step.action}`, item: step.item || step.target }; }
@@ -227,7 +244,7 @@ export class Harness {
         }, { timeout: TIMEOUT_MIN[step.action] || 2 });
         const secs = (Date.now() - t0) / 1000;
         if (!bot.entity) return;
-        const after = this.snapshot();
+        const after = await this.snapshot();
         const v = verify(step, state, after, { died: this.died, interrupted: run.interrupted, timedout: run.timedout, output: `${detail}\n${run.message || ''}` });
         const target = stepTarget(step);
         const learnable = !['shelter', 'retreat'].includes(step.action);
