@@ -1,0 +1,63 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { verify, invDiff, classify } from '../src/harness/verify.js';
+import { HarnessMemory } from '../src/harness/memory.js';
+import { nextLadderGoal, ladderDone, LADDER } from '../src/harness/curriculum.js';
+import { stepLabel } from '../src/harness/harness.js';
+
+const st = (inv, extra = {}) => ({ inv, food: 20, sees: () => false, stationNear: () => false, ...extra });
+
+test('harness verify: TRUE only when the declared item was gained', () => {
+    const step = { action: 'collect', item: 'spruce_log', block: 'spruce_log', count: 3 };
+    assert.equal(verify(step, st({}), st({ spruce_log: 3 }), {}).verdict, 'TRUE');
+    assert.equal(verify(step, st({}), st({ birch_log: 3 }), { output: 'Collected 3 birch_log' }).verdict, 'FALSE');
+    const partial = verify(step, st({}), st({ spruce_log: 1 }), {});
+    assert.equal(partial.verdict, 'TRUE'); assert.equal(partial.partial, true);
+});
+
+test('harness verify: interruption is UNKNOWN, timeout and death are FALSE', () => {
+    const step = { action: 'craft', item: 'stick', count: 4 };
+    assert.equal(verify(step, st({}), st({}), { interrupted: true }).verdict, 'UNKNOWN');
+    assert.equal(verify(step, st({}), st({}), { interrupted: true, timedout: true }).failure, 'TIMEOUT');
+    assert.equal(verify(step, st({}), st({ stick: 4 }), { died: true }).failure, 'DIED');
+});
+
+test('harness verify: failure classes', () => {
+    assert.equal(classify('No spruce_log nearby'), 'NO_TARGET');
+    assert.equal(classify('You do not have enough oak_planks'), 'MISSING_INGREDIENT');
+    assert.equal(classify('ok'), 'NO_EFFECT');
+    assert.deepEqual(invDiff({ a: 1, b: 2 }, { a: 3, c: 1 }), { a: 2, b: -2, c: 1 });
+});
+
+test('harness memory: only TRUE/FALSE count; costs rise with failures; persists; version discount', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hmem-'));
+    const m = new HarnessMemory(dir);
+    m.record('collect', 'oak_log', 'UNKNOWN', 3);
+    assert.equal(m.edgeCost('collect', 'oak_log'), 1);
+    for (let i = 0; i < 5; i++) m.record('collect', 'oak_log', 'FALSE', 3);
+    assert.ok(m.edgeCost('collect', 'oak_log') > 2);
+    for (let i = 0; i < 20; i++) m.record('collect', 'stone', 'TRUE', 3);
+    assert.ok(m.edgeCost('collect', 'stone') < 1.05);
+    m.rememberBlock('iron_ore', { x: 10, y: 12, z: 5 });
+    assert.ok(m.knownBlock('iron_ore', { x: 0, y: 60, z: 0 }));
+    m.forgetBlockNear('iron_ore', { x: 10, y: 12, z: 5 });
+    assert.equal(m.knownBlock('iron_ore', { x: 0, y: 60, z: 0 }), null);
+    m.save();
+    const raw = JSON.parse(fs.readFileSync(path.join(dir, 'memory.json'), 'utf8'));
+    raw.version = 0; fs.writeFileSync(path.join(dir, 'memory.json'), JSON.stringify(raw));
+    const m2 = new HarnessMemory(dir);
+    assert.ok(m2.data.stats['collect:oak_log'].b < 6, 'old-version evidence discounted');
+});
+
+test('harness curriculum: ladder order, tier satisfaction, stations', () => {
+    const s = (inv, near = []) => ({ inv, stationNear: n => near.includes(n) });
+    assert.equal(nextLadderGoal(s({}), () => false).item, 'crafting_table');
+    assert.equal(nextLadderGoal(s({}, ['crafting_table']), () => false).item, 'wooden_pickaxe');
+    assert.ok(ladderDone({ item: 'wooden_pickaxe', count: 1 }, s({ stone_pickaxe: 1 })));
+    assert.equal(nextLadderGoal(s({}), k => k === 'crafting_table:1').item, 'wooden_pickaxe');
+    assert.ok(LADDER.some(e => e.special === 'kill_ender_dragon'));
+    assert.equal(stepLabel({ action: 'collect', item: 'cobblestone', block: 'stone', count: 3 }), 'collect 3 cobblestone from stone');
+});

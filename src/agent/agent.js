@@ -10,6 +10,7 @@ import { NPCContoller } from './npc/controller.js';
 import { MemoryBank } from './memory_bank.js';
 import { SelfPrompter } from './self_prompter.js';
 import { Voyager } from './voyager.js';
+import { Harness } from '../harness/harness.js';
 import convoManager from './conversation.js';
 import { handleTranslation, handleEnglishTranslation } from '../utils/translator.js';
 import { addBrowserViewer } from './vision/browser_viewer.js';
@@ -57,7 +58,14 @@ export class Agent {
         this.npc = new NPCContoller(this);
         this.memory_bank = new MemoryBank();
         this.self_prompter = new SelfPrompter(this);
-        this.voyager = new Voyager(this);
+        // harness: settings.brain selects the brain. 'harness' = typed actions + deterministic planner + state-check
+        //          verification, no code generation (notes/HARNESS-PLAN-20261203.md); 'legacy' = the Voyager loop (rollback).
+        if (settings.brain === 'harness') {
+            settings.allow_insecure_coding = false;   // code generation off in harness v1 (Mo, 3 Dec 2026)
+            this.voyager = new Harness(this);
+        } else {
+            this.voyager = new Voyager(this);
+        }
         convoManager.initAgent(this);
         await this.prompter.initExamples();
 

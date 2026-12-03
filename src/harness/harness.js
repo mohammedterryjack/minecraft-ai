@@ -1,0 +1,292 @@
+// icefox harness brain (settings.brain === 'harness'). Replaces the Voyager code-generation loop with:
+//   perceive -> typed state -> goal (survival, then tech-tree ladder) -> deterministic plan -> ONE typed action
+//   -> VERIFY (state diff) -> record (learning store) -> replan.
+// Design: notes/HARNESS-PLAN-20261203.md (GITM / Plan4MC / Odyssey action+planner pattern; jev-agent VERIFY authority).
+// The LLM is not called here (v1). Player chat is handled by the conversation layer; the harness pauses meanwhile.
+import fs from 'node:fs';
+import path from 'node:path';
+import * as world from '../agent/library/world.js';
+import { makeGameData } from './gamedata.js';
+import { Planner } from './planner.js';
+import { HarnessMemory } from './memory.js';
+import { nextLadderGoal, ladderDone, LADDER, NIGHT } from './curriculum.js';
+import { ACTIONS, TIMEOUT_MIN, nearestBlock, nearestEntity } from './actions.js';
+import { verify } from './verify.js';
+
+const PLAYER_QUIET_MS = 90 * 1000;
+const PARK_MS = 15 * 60 * 1000;
+const BAN_MS = 10 * 60 * 1000;
+const BAD_FOOD = new Set(['rotten_flesh', 'spider_eye', 'poisonous_potato', 'pufferfish', 'suspicious_stew', 'chorus_fruit']);
+const JUNK = new Set(['dirt', 'gravel', 'andesite', 'diorite', 'granite', 'tuff', 'cobbled_deepslate', 'rotten_flesh', 'wheat_seeds', 'netherrack', 'sand', 'red_sand', 'dandelion', 'poppy', 'short_grass', 'kelp', 'calcite', 'dripstone_block', 'pointed_dripstone', 'flint', 'sandstone', 'mud', 'clay_ball']);
+const FOOD_GOALS = ['cooked_beef', 'cooked_porkchop', 'cooked_mutton', 'cooked_chicken', 'beef', 'porkchop', 'mutton', 'chicken', 'bread', 'cooked_cod', 'cooked_salmon'];
+const HOSTILE = /^(zombie|husk|drowned|skeleton|stray|spider|cave_spider|creeper|witch|pillager|vindicator|slime|phantom|enderman_angry|bogged|breeze)$/;
+
+function rotateLog(fp, max, keep) {
+    try {
+        if (!fs.existsSync(fp) || fs.statSync(fp).size < max) return;
+        for (let i = keep; i >= 1; i--) { const src = i === 1 ? fp : `${fp}.${i - 1}`; if (fs.existsSync(src)) fs.copyFileSync(src, `${fp}.${i}`); }
+        fs.truncateSync(fp, 0); console.log(`[log] rotated ${fp}`);
+    } catch (e) { console.log('[log] rotation failed: ' + e.message); }
+}
+
+export class Harness {
+    constructor(agent) {
+        this.agent = agent;
+        this.isHarness = true;
+        this.skills = [];   // coder.js lists learned skill names; the harness has none (no code generation)
+        this.running = false;
+        this.lastPlayerMsg = 0;
+        this.parked = new Map();   // goalKey -> until
+        this.bans = new Map();     // "kind:target" -> until
+        this.consecutive = new Map(); // stepKey -> consecutive FALSE count
+        this.goalFails = new Map();
+        this.startedAt = Date.now();
+        this.trace = [];           // verified steps toward the current goal (for macros)
+        this.status = { goal: null, plan: [], action: null, verdict: null, note: 'booting' };
+        this.dir = `./bots/${agent.name}/harness`;
+        this.mem = new HarnessMemory(this.dir);
+        this.died = false;
+        this.shelteredNight = -1;
+        if (!globalThis.__voyagerGuard) {
+            globalThis.__voyagerGuard = true;
+            process.on('uncaughtException', (e) => this.agent.fatal('UNCAUGHT EXCEPTION', e));
+            process.on('unhandledRejection', (e) => this.agent.fatal('UNHANDLED REJECTION', e));
+        }
+        if (!globalThis.__logRotate) { const t = setInterval(() => rotateLog('./logs/mindcraft.log', 25e6, 3), 60e3); t.unref(); globalThis.__logRotate = t; }
+        console.log(`[harness] boot: brain=harness, memory ${this.dir}, ladder ${LADDER.length} entries, code generation off`);
+    }
+
+    get enabled() { return this.mem.data.enabled !== false; }
+    setEnabled(v) { this.mem.data.enabled = !!v; this.mem.save(); if (!v) this.agent.actions.stop({ kind: 'player', by: '!voyager off' }).catch(() => {}); }
+    notePlayerMessage() { this.lastPlayerMsg = Date.now(); }
+    interrupt() {}
+
+    update() {
+        if (!this.enabled || this.running) return;
+        if (this.idleUntil && Date.now() < this.idleUntil) return;
+        const bot = this.agent.bot;
+        if (!bot || !bot.entity || !bot.registry) return;
+        if (Date.now() - this.lastPlayerMsg < PLAYER_QUIET_MS) return;
+        if (!this.agent.isIdle() || this.agent.self_prompter.isActive()) return;
+        if (!this.gd) {
+            this.gd = makeGameData(bot.registry);
+            bot.on('death', () => { this.died = true; });
+        }
+        this.running = true;
+        this.step().catch(e => {
+            console.error(`!!! [harness] step error: ${e && e.stack ? e.stack : e}`);
+            this.mem.logEvent('errors', { error: String(e && e.message || e) });
+        }).finally(() => { this.running = false; });
+    }
+
+    // ---- perception -------------------------------------------------------------------------------------------
+    snapshot() {
+        const bot = this.agent.bot;
+        const presentCache = new Map();
+        const mem = this.mem;
+        const dim = String(bot.game && bot.game.dimension || 'overworld').replace('minecraft:', '');
+        const s = {
+            inv: world.getInventoryCounts(bot),
+            pos: bot.entity.position.clone(),
+            food: bot.food, health: bot.health,
+            time: bot.time ? bot.time.timeOfDay : 0,
+            dim,
+            emptySlots: bot.inventory.emptySlotCount(),
+            present: (b) => {
+                if (presentCache.has(b)) return presentCache.get(b);
+                const blk = nearestBlock(bot, b, 32);
+                if (blk) mem.rememberBlock(b, blk.position, dim);
+                presentCache.set(b, !!blk);
+                return !!blk;
+            },
+            known: (b) => !!mem.knownBlock(b, bot.entity.position, 256, dim),
+            stationNear: (name) => !!nearestBlock(bot, name, 12),
+            entityNear: (name) => !!nearestEntity(bot, name, 32),
+            sees: (kind, target) => kind === 'entity' ? !!nearestEntity(bot, target, 32) : !!nearestBlock(bot, target, 48),
+        };
+        return s;
+    }
+
+    _banned(kind, target) { const u = this.bans.get(`${kind}:${target}`); return u !== undefined && u > Date.now(); }
+    _isParked(key) { const u = this.parked.get(key); return u !== undefined && u > Date.now(); }
+
+    planner(state) {
+        return new Planner({
+            gd: this.gd, present: state.present, known: state.known, entityNear: state.entityNear,
+            stationNear: state.stationNear, banned: (k, t) => this._banned(k, t),
+            edgeCost: (k, t) => this.mem.edgeCost(k, t),
+        });
+    }
+
+    // ---- goal policy: survival first, then the ladder -----------------------------------------------------------
+    survivalStep(state) {
+        const bot = this.agent.bot;
+        const hostile = Object.values(bot.entities).find(e => e && e.name && HOSTILE.test(e.name) && e.position && e.position.distanceTo(bot.entity.position) < 8);
+        if (state.health <= 6 && hostile) return { step: { action: 'retreat', target: hostile.name }, why: `health ${state.health}, ${hostile.name} near` };
+        if (state.food <= 14) {
+            const edible = this._bestFood(state.inv, state.food);
+            if (edible) return { step: { action: 'eat', item: edible, target: edible }, why: `food ${state.food}/20` };
+            if (state.food <= 10) {
+                const g = this._foodGoal(state);
+                if (g) return { goal: g, why: `food ${state.food}/20, no food held` };
+            }
+        }
+        if (state.dim === 'overworld' && NIGHT(state.time) && state.pos.y > 55) {
+            const night = Math.floor(bot.time.age / 24000);
+            if (this.shelteredNight !== night && (state.inv.cobblestone || 0) + (state.inv.dirt || 0) >= 0) {
+                this.shelteredNight = night;
+                return { step: { action: 'shelter', target: 'night' }, why: `night (time ${state.time})` };
+            }
+        }
+        if (state.emptySlots <= 1) {
+            const junk = Object.entries(state.inv).filter(([k]) => JUNK.has(k)).sort((a, b) => b[1] - a[1])[0];
+            if (junk) return { step: { action: 'tossJunk', item: junk[0], count: junk[1], target: junk[0] }, why: 'inventory full' };
+            if ((state.inv.cobblestone || 0) > 64) return { step: { action: 'tossJunk', item: 'cobblestone', count: state.inv.cobblestone - 64, target: 'cobblestone' }, why: 'inventory full' };
+        }
+        return null;
+    }
+
+    _bestFood(inv, food) {
+        const foods = this.agent.bot.registry.foodsByName || {};
+        let best = null, bp = -1;
+        for (const [name, c] of Object.entries(inv)) {
+            if (!c || !foods[name]) continue;
+            if (BAD_FOOD.has(name) && food > 6) continue;
+            const p = foods[name].foodPoints || 0;
+            if (p > bp) { bp = p; best = name; }
+        }
+        return best;
+    }
+
+    _foodGoal(state) {
+        const pl = this.planner(state);
+        let best = null;
+        for (const item of FOOD_GOALS) {
+            if (this._isParked(`food:${item}`)) continue;
+            const r = pl.plan({ item, count: 2 }, state.inv);
+            if (r.ok && (!best || r.cost < best.cost)) best = { item, count: 2, key: `food:${item}`, cost: r.cost };
+        }
+        return best;
+    }
+
+    // ---- one step ------------------------------------------------------------------------------------------------
+    async step() {
+        const bot = this.agent.bot;
+        const state = this.snapshot();
+        let goal = null, step = null, why = '';
+        const surv = this.survivalStep(state);
+        if (surv && surv.step) { step = surv.step; why = surv.why; goal = { key: `survive:${step.action}`, item: step.item || step.target }; }
+        else if (surv && surv.goal) { goal = surv.goal; why = surv.why; }
+        if (!goal) {
+            this._markMilestones(state);
+            goal = nextLadderGoal(state, (k) => this._isParked(k));
+            if (!goal) { this._idle('ladder exhausted or all parked'); return; }
+            why = 'tech tree';
+        }
+        if (goal.special) {
+            console.log(`[harness] special step "${goal.special}" is not implemented yet; parked`);
+            this.parked.set(goal.key, Date.now() + PARK_MS * 4);
+            this._status(goal, [], null, null, `special ${goal.special} not implemented`);
+            return;
+        }
+        let plan = [];
+        if (!step) {
+            const r = this.planner(state).plan({ item: goal.item, count: goal.count }, state.inv);
+            if (!r.ok || r.steps.length === 0) {
+                console.log(`[harness] no plan for ${goal.key}: ${r.reason || 'empty plan'}; parked 15 min`);
+                this.mem.logEvent('failures', { goal: goal.key, failure: 'NO_PLAN', detail: r.reason });
+                this.parked.set(goal.key, Date.now() + PARK_MS);
+                this._status(goal, [], null, 'NO_PLAN', r.reason);
+                return;
+            }
+            plan = r.steps; step = plan[0];
+        }
+        const label = stepLabel(step);
+        console.log(`[harness] goal ${goal.key} (${why}); plan ${plan.length ? plan.map(stepLabel).join(' > ') : label}; doing ${label}`);
+        this._status(goal, plan, label, null, why);
+        const fn = ACTIONS[step.action];
+        if (!fn) throw new Error(`[harness] no action ${step.action}`);
+        this.died = false;
+        const t0 = Date.now();
+        let detail = '';
+        const run = await this.agent.actions.runAction(`harness:${label}`, async () => {
+            const r = await fn(bot, step, step.action === 'find' ? this.mem : this.gd);
+            detail = r && r.detail || '';
+        }, { timeout: TIMEOUT_MIN[step.action] || 2 });
+        const secs = (Date.now() - t0) / 1000;
+        if (!bot.entity) return;
+        const after = this.snapshot();
+        const v = verify(step, state, after, { died: this.died, interrupted: run.interrupted, timedout: run.timedout, output: `${detail}\n${run.message || ''}` });
+        const target = stepTarget(step);
+        const learnable = !['shelter', 'retreat'].includes(step.action);
+        if (learnable) this.mem.record(step.action, target, v.verdict, secs);
+        const out = String(run.message || '').replace(/\s+/g, ' ').slice(-240);
+        console.log(`[harness] VERIFY ${label}: ${v.verdict}${v.failure ? ' ' + v.failure : ''} gained ${v.gained} in ${secs.toFixed(1)}s; p=${this.mem.successRate(step.action, target).toFixed(2)}; ${detail}`);
+        this.mem.logEvent('actions', { goal: goal.key, action: step.action, target, verdict: v.verdict, failure: v.failure, gained: v.gained, secs: Math.round(secs), pos: fmtPos(state.pos), detail, out });
+        const sk = `${goal.key}|${label}`;
+        if (v.verdict === 'TRUE') {
+            this.consecutive.delete(sk);
+            this.goalFails.delete(goal.key);
+            this.trace.push(step);
+        } else if (v.verdict === 'FALSE') {
+            const n = (this.consecutive.get(sk) || 0) + 1;
+            this.consecutive.set(sk, n);
+            this.mem.logEvent('failures', { goal: goal.key, action: step.action, target, failure: v.failure, pos: fmtPos(state.pos), detail, out });
+            if (step.action === 'collect' && v.failure === 'NO_TARGET') this.mem.forgetBlockNear(step.block, state.pos, 48);
+            if (n >= 2) {
+                // Two verified failures of the same step: ban that edge for 10 min so the planner routes around it.
+                const banKind = step.action === 'collect' ? 'collect' : step.action;
+                const banTarget = step.action === 'collect' ? step.block : (step.entity || step.item || step.target);
+                this.bans.set(`${banKind}:${banTarget}`, Date.now() + BAN_MS);
+                this.consecutive.delete(sk);
+                const g = (this.goalFails.get(goal.key) || 0) + 1;
+                this.goalFails.set(goal.key, g);
+                console.log(`[harness] ${label} failed twice (${v.failure}); edge ${banKind}:${banTarget} banned 10 min (goal fails ${g})`);
+                if (g >= 3) { this.parked.set(goal.key, Date.now() + PARK_MS); this.goalFails.delete(goal.key); console.log(`[harness] goal ${goal.key} parked 15 min`); }
+            }
+        }
+        this._status(goal, plan, label, `${v.verdict}${v.failure ? ' ' + v.failure : ''}`, detail);
+        this.mem.save();
+    }
+
+    _markMilestones(state) {
+        for (const e of LADDER) {
+            if (e.special) continue;
+            const k = `${e.item}:${e.count}`;
+            this.mem.data.done = this.mem.data.done || {};
+            if (!this.mem.data.done[k] && ladderDone(e, state)) {
+                this.mem.data.done[k] = new Date().toISOString();
+                this.mem.milestone(e.item, (Date.now() - this.startedAt) / 1000);
+                if (this.trace.length) this.mem.recordMacro(k, this.trace);
+                this.trace = [];
+                console.log(`[harness] MILESTONE ${k} reached ${Math.round((Date.now() - this.startedAt) / 1000)}s after boot`);
+                this.mem.logEvent('milestones', { milestone: k, secsSinceBoot: Math.round((Date.now() - this.startedAt) / 1000) });
+            }
+        }
+    }
+
+    _idle(why) {
+        this._status(null, [], null, null, why);
+        this.idleUntil = Date.now() + 30000;
+    }
+
+    _status(goal, plan, action, verdict, note) {
+        this.status = { t: new Date().toISOString(), goal: goal ? goal.key : null, plan: (plan || []).map(stepLabel).slice(0, 12), action, verdict: verdict || this.status.verdict, note: String(note || '').slice(0, 200) };
+        try { fs.writeFileSync(path.join(this.dir, 'status.json'), JSON.stringify(this.status)); } catch (e) { /* status is for the overlay only */ }
+    }
+}
+
+export function stepTarget(step) { return step.action === 'collect' ? step.block : (step.entity || step.item || step.target); }
+export function stepLabel(step) {
+    switch (step.action) {
+        case 'collect': return `collect ${step.count} ${step.item}${step.block !== step.item ? ' from ' + step.block : ''}`;
+        case 'craft': return `craft ${step.count} ${step.item}`;
+        case 'smelt': return `smelt ${step.count} ${step.item}`;
+        case 'kill': return `kill ${step.entity} for ${step.item}`;
+        case 'find': return `find ${step.target}`;
+        case 'eat': return `eat ${step.item}`;
+        case 'tossJunk': return `toss ${step.count} ${step.item}`;
+        default: return `${step.action} ${step.target || ''}`.trim();
+    }
+}
+function fmtPos(p) { return p ? `${Math.floor(p.x)},${Math.floor(p.y)},${Math.floor(p.z)}` : null; }
