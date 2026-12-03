@@ -45,6 +45,7 @@ function codePathRig(dir) {
     v._subgoalTask = () => null;
     v._takePlan = async () => ({ task: 'Do a fresh thing', reasoning: 'r' });
     v._rejectTask = () => null;
+    v._typedProposal = async (t) => ({ task: t, why: null });   // fix246: proposal intake (fix241) is not under test here, like _rejectTask
     v._goalAlreadySatisfied = () => ({ satisfied: false, reason: 'not yet' });
     v._resolveGoal = () => ({ kind: 'open' });
     v._structuredReplay = () => null; v._embedReplay = async () => null; v._backchain = async () => null;

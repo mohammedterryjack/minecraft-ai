@@ -110,9 +110,9 @@ describe('fix91: a rejected cold-start does not consume the step', () => {
 describe('fix91: a serve that does not act does not pre-empt the queue', () => {
     it('an accepted cold-start whose pursue produces no action still runs the subgoal', async () => {
         const v = rig({ food: 17, health: 18 });
-        v.proposeTask = async () => ({ task: 'Look around the hut', reasoning: 'r', context: '' });
+        v.proposeTask = async () => ({ task: 'Collect 1 dirt', reasoning: 'r', context: '' });   // fix246: typed (fix241 rejects free text)
         await v._step();
-        assert.deepStrictEqual(v.pursued, ['Look around the hut', 'Mine 1 iron_ore']);
+        assert.deepStrictEqual(v.pursued, ['Collect 1 dirt', 'Mine 1 iron_ore']);
         assert.deepStrictEqual(v.progress.subgoals, []);
     });
 

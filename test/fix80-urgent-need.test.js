@@ -200,6 +200,7 @@ describe('fix80: _serveUrgent with pending decompose (food 10 / HP 20)', () => {
         v._prefetchPlan = () => {};
         v._goalAlreadySatisfied = () => ({ satisfied: false, reason: 'not yet' });
         v._resolveGoal = () => ({ kind: 'open' });
+        v._typedProposal = async (t) => ({ task: t, why: null });   // fix246: proposal intake (fix241) is not under test; the codegen path for an open goal is
         v._structuredReplay = () => null;
         v._embedReplay = async () => null;
         v._findReplay = () => null;

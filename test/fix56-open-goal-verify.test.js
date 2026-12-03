@@ -122,7 +122,8 @@ describe('fix56 open goals are never routed by lexical overlap', () => {
         v.observe = () => ({ inventory: {}, equipment: eq });
         // fix246: the curriculum no longer emits open text (fix241 maps or rejects it); an open goal reaches _step from a queue
         //         entry written before fix241, which is still routed by the embedding match, never by lexical overlap
-        v._subgoalTask = () => ({ task: 'Explore for iron ore deposit', reasoning: 'PSN subgoal', context: '' });
+        v.progress.subgoals = [{ task: 'Explore for iron ore deposit', parent: 'Mine 1 iron_ore', depth: 1 }, { task: 'Mine 1 iron_ore', retry: true, depth: 0 }];
+        v.progress.decomposed = { 'Mine 1 iron_ore': { subs: ['Explore for iron ore deposit'], skills: [], at: 0, retries: 1 } };
         v._takePlan = async () => { throw new Error('the queued open goal is taken before any proposal'); };
         let lexical = 0, embed = 0, replayed = 0;
         v._lexicalReplay = () => { lexical++; return { name: 'ensureFurnaceInRange', call: 'x' }; };

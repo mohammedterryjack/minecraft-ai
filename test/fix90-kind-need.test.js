@@ -41,6 +41,7 @@ before(async () => {
     const mod = await import('../src/agent/voyager.js');
     Voyager = mod.Voyager;
     mod._setVersionForTest(VER);
+    (await import('../src/utils/mcdata.js'))._setVersionForTest(VER);   // fix246: a typed proposal names an item, validated against game data
 });
 
 const realRandom = Math.random;
@@ -282,12 +283,12 @@ describe('fix90: the curriculum does not re-propose a goal that just failed in t
         v._subgoalTask = () => null;
         v._takePlan = async () => ({ task: 'eatFood', reasoning: 'hungry' });
         const notes = [];
-        v.proposeTask = async (st) => { notes.push(st.note); return { task: 'Look around the hut', reasoning: 'get wood', context: '' }; };
+        v.proposeTask = async (st) => { notes.push(st.note); return { task: 'Collect 1 oak_log', reasoning: 'get wood', context: '' }; };   // fix246: typed (fix241 rejects free text)
         const pursued = [];
         v._pursueProposedTask = async (task) => { pursued.push(task); };
         Math.random = () => 0.999;
         await v._step();
-        assert.deepStrictEqual(pursued, ['Look around the hut']);
+        assert.deepStrictEqual(pursued, ['Collect 1 oak_log']);
         assert.strictEqual(notes.length, 1);
         assert.ok(notes[0].includes('eatFood') && notes[0].includes(failReason) && notes[0].includes(stateKey), notes[0]);
     });
