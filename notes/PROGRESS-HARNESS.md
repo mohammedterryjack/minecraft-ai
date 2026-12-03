@@ -30,3 +30,14 @@ RESUME: cd ~/MinecraftBot/mc-helper; deploy = PR via cursor-github, pull in ~/Mi
 - Shelter verdict now real (shelterNow result + health). find is dimension-aware; explore hops grow 40..100.
 - Harness made injectable (opts.actions/inventoryOf/scan/specials) -> test/harness-sim.test.js: full ladder from empty inventory to dragon in sim, ban/switch species, hunt+eat, toss junk, routing. Harness tests 32/32.
 - Next: full npm test, PR+merge, deploy, live watch.
+
+## 2026-12-03 22:52 GMT — deployed
+- #215 (f0d34406) merged + deployed 22:34: P2a + P3/P4 endgame + sim tests + overlay panel. Full suite 1654/0.
+- Live 22:35: find-loop spin (find deepslate_coal_ore TRUE via coal_ore family, ~30 steps/s). Root cause fixed in #216 (0a4dee02, suite 1618/0): exact ore find, no-progress find ban, planner skips banned finds, INVENTORY_FULL -> toss, 1.5 s min step. Deployed 22:46; no spin; find now real (98 s explore, FALSE NO_TARGET -> ban path).
+- Overlay restarted from deployed tree 22:51 (PID 48430, log /tmp/overlay-harness.log).
+- Known: find:deepslate_coal_ore stat inflated by the loop (self-corrects via ban); inventory full of legacy junk (tossed at <=2 free).
+
+## 2026-12-03 23:00 GMT — live-test round 1 (branch harness-fix217)
+- Seen live 22:50-22:55: toss/pickup loop (toss 8 dirt / 5 diorite at feet, re-collected; stats tossJunk:dirt 18:1), find:deepslate_coal_ore a=5295 from the 22:35 loop, "collect 1 stick from cherry_leaves" (minecraft-data lists leaves->stick at chance 1).
+- Fixes: batch toss to >=6 free + walk 10 blocks away + pickupUseful (junk stays on floor); toss verified after walk-away; evidence cap a+b<=40 (applied on load too); leaves loot corrected, <10% drops never sources; food: rotten_flesh last resort, relocate 120 blocks when no food plan at food<=6 (every 3 min); milestone log line with GMT clock + time since this boot/first boot.
+- Deploy step: reset inflated entries with ~/MinecraftBot/backups/reset-loop-stats.py (backs up memory.json) while icefox is booted out.
