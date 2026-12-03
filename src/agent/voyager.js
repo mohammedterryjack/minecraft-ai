@@ -7533,7 +7533,14 @@ Reply ONLY with JSON: {"subgoals": ["...", "..."]}`;
             // fix146: rejected subgoals are LOUD; before this, an invalid subgoal (e.g. the compound
             // "Gather 5 flint and 5 steel blocks", which validateTask now rejects) vanished silently
             for (const t of raw) { const w = validateTask(t) || subgoalOverfit(t); if (w) console.log(`[psn] LOUD: decompose subgoal rejected at intake: "${t}" (${w})`); }
-            subs = raw.filter(t => !(validateTask(t) || subgoalOverfit(t))).slice(0, 4);
+            // fix241: a model subgoal is a proposal: it enters the queue only as a typed goal (mapped or as written)
+            const typed = [];
+            for (const t of raw.filter(t => !(validateTask(t) || subgoalOverfit(t)))) {
+                const m = await this._typedProposal(t);
+                if (m.task === null) { console.log(`[fix241] decompose subgoal rejected at intake: "${t}" (${m.why})`); continue; }
+                if (m.task !== task && !typed.includes(m.task)) typed.push(m.task);
+            }
+            subs = typed.slice(0, 4);
         } catch (e) {
             if (e instanceof Error && e.code === CONTEXT_FULL) throw e;
             console.log(`[psn] decompose FAILED for "${task}": ${e.message}`);
@@ -7990,14 +7997,40 @@ Reply ONLY with JSON: {"subgoals": ["...", "..."]}`;
         if (state !== undefined && state !== null) return this._goalStateBackedOff(task, state);
         return this._goalBackedOff(task);
     }
+    // fix241: a model proposal (curriculum or decomposition) is free text; the queue holds typed goals. Live 3 Dec the queue
+    //         was led by model text ("Construct a temporary vertical enclosure ...", "Craft torches using coal and sticks
+    //         to illuminate the area ...") whose only verdict is an LLM critic, and which decomposed into more text, five
+    //         levels deep, ahead of the recipe-derived goals. A typed goal (item / ensure / reach / approach / skill) is
+    //         kept as written; free text that names an item is mapped to the planner's canonical task for that item in the
+    //         current state ("Craft 1 torch"); anything else is rejected with the grammar, so the model proposes again.
+    //         Returns { task, why }: task null means rejected.
+    async _typedProposal(text) {
+        const g = this._resolveGoal(text);
+        if (g.kind !== 'open') return { task: text, why: null };
+        VERSION = this.agent.bot.version;
+        const parsed = parseVerboseGoal(text);
+        const grammar = 'propose a typed goal: "<verb> N <item>", "Smelt N <raw> into N <out>", "reach <block>", "approach <mob>", "ensure <block>", or a skill name';
+        if (!parsed || typeof parsed.item !== 'string' || !Number.isInteger(parsed.count) || parsed.count < 1) return { task: null, why: `free text names no item; ${grammar}` };
+        const state = this.observe();
+        let pre;
+        try { pre = await this._withChosenSearches(state, (plannerOf) => plannerOf().prerequisites(parsed.item, parsed.count, state.inventory)); }
+        catch (err) {
+            if (err && err.noAcyclicWay === true) return { task: null, why: `free text names ${parsed.item}, which the game data gives no way to obtain from here; ${grammar}` };
+            throw err;
+        }
+        console.log(`[fix241] free-text proposal "${text}" -> typed goal "${pre.task}" (game data ${pre.how} of ${parsed.count} ${parsed.item})`);
+        return { task: pre.task, why: null };
+    }
     // fix90: one planner proposal. A rejection is fed back (goal, reason, state) and the model is asked once more.
     // null when the second proposal is rejected too — the caller does not run it.
     async _acceptPlannerTask(proposal, state) {
         if (proposal === null || proposal === undefined || typeof proposal !== 'object') throw new Error('[fix90] proposal required');
         if (typeof proposal.task !== 'string') throw new Error(`[fix90] proposal.task must be a string, got ${JSON.stringify(proposal.task)}`);
         let task = proposal.task.trim();
-        let why = this._rejectTask(task, true, state);
-        if (why === null) return { proposal, task };
+        let typed = await this._typedProposal(task);
+        if (typed.task !== null) task = typed.task;
+        let why = typed.task === null ? typed.why : this._rejectTask(task, true, state);
+        if (why === null) return { proposal: { ...proposal, task }, task };
         console.log(`[voyager] rejected task "${task}": ${why}`);
         this.progress.failed.push(`${task} (invalid: ${why})`);
         const prev = typeof state.note === 'string' && state.note.length > 0 ? `${state.note}\n` : '';
@@ -8005,14 +8038,16 @@ Reply ONLY with JSON: {"subgoals": ["...", "..."]}`;
         if (next === null || next === undefined || typeof next !== 'object') throw new Error('[fix90] proposeTask returned nothing after a rejection');
         if (typeof next.task !== 'string') throw new Error(`[fix90] proposal.task must be a string, got ${JSON.stringify(next.task)}`);
         task = next.task.trim();
-        why = this._rejectTask(task, true, state);
+        typed = await this._typedProposal(task);
+        if (typed.task !== null) task = typed.task;
+        why = typed.task === null ? typed.why : this._rejectTask(task, true, state);
         if (why !== null) {
             console.log(`[voyager] rejected again "${task}": ${why}; skipping`);
             this.progress.failed.push(`${task} (invalid: ${why})`);
             this._saveProgress();
             return null;
         }
-        return { proposal: next, task };
+        return { proposal: { ...next, task }, task };
     }
     
     // fix49: record goal outcome for backoff learning (keyed by goal + failure reason)
