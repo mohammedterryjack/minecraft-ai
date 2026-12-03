@@ -9277,6 +9277,21 @@ IMPORTANT: All functions use bare names. Do NOT write skills.X or world.X - call
         }
         // fix55: a skill goal is that skill; its failure is already blamed/queued for repair by _attribute, so no new code is written for it
         if (goalKind.kind === 'skill') { console.log(`[voyager] skill goal ${task} failed its learned post-contract; repair of the skill handles it (no code generation)`); return true; }
+        // fix239: an item goal's game-data plan is checked against the current state before any code-model attempt. When
+        //         it lacks something the state can tell (no source block the pathfinder can reach, a missing tool or
+        //         ingredient), that need is chained now, the same chain a failed attempt would make (_failureNeeds).
+        //         Before, "Collect 3 wheat" with no wheat in range spent 4 code-model attempts (live 3 Dec 19:35 GMT,
+        //         ~100 s and 4 critic calls) and only then became "reach wheat".
+        if (goalKind.kind === 'item' && !Object.hasOwn(goalKind, 'input') && !(rp && rp.interrupted)) {
+            const seen = this.observe();
+            await this._judgeItems(seen, this._goalSourceItems(task), true);
+            const pre = await this._withChosenSearches(seen, () => this._failureNeeds(task, null, null, seen));
+            if (pre !== null && pre.length > 0) {
+                console.log(`[fix239] "${task}" lacks ${pre.map(n => `${n.count} ${n.item || (n.anyOf || []).join('/')} (${n.reason})`).join(', ')} in the current state; chaining before any code-model attempt`);
+                await this._judgeItems(seen, this._needItems(pre), true);
+                if (await this._withChosenSearches(seen, () => this._chainNeeds(this._chainOwner(task), pre, seen))) return true;
+            }
+        }
         if (this._cursorLimited()) {
             console.log(`[voyager] skipped "${task}": needs new code but Cursor is at its limit (replay-only mode)`);
             // fix91: a replay that already ran used the step. No route and no replay means nothing ran.
