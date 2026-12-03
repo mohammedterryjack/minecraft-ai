@@ -81,8 +81,9 @@ export async function actFind(bot, step, mem) {
 
 export async function actCollect(bot, step, gd) {
     // A non-block item (raw_iron, diamond, coal) is collected from its loot blocks by collectBlock itself.
-    const target = gd.isBlock(step.item) ? step.block : step.item;
-    let n = step.count;
+    // A chance drop (gravel -> flint) is collected by digging the block itself, enough times to expect the count.
+    const target = step.chance ? step.block : gd.isBlock(step.item) ? step.block : step.item;
+    let n = step.chance ? Math.ceil(step.count / step.chance) + 1 : step.count;
     if (/_log$/.test(step.item)) n = Math.max(n, 3);   // logs: collect a few at once (each tree trip is costly)
     if (step.item === 'cobblestone') n = Math.max(n, 3);
     const ok = await skills.collectBlock(bot, target, Math.min(n, 16));

@@ -1,0 +1,174 @@
+// End-to-end simulation: the real Harness loop (goal policy, planner, VERIFY, learning store) over a simulated world
+// whose actions change a simulated inventory by game-data rules. Catches loops and dead ends before going live.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import { Harness } from '../src/harness/harness.js';
+import { makeGameData } from '../src/harness/gamedata.js';
+const require = createRequire(import.meta.url);
+const Vec3 = require('vec3');
+const reg = require('minecraft-data')('26.1');
+const gd = makeGameData(reg);
+
+function sim({ world = ['oak_log', 'stone', 'coal_ore', 'iron_ore', 'diamond_ore', 'obsidian', 'gravel'], animals = ['cow'], failFirst = {} } = {}) {
+    const inv = {};
+    const near = new Set();   // stations placed
+    const add = (k, n) => { inv[k] = (inv[k] || 0) + n; if (inv[k] <= 0) delete inv[k]; };
+    const fails = { ...failFirst };
+    const maybeFail = (key) => { if (fails[key] > 0) { fails[key]--; return true; } return false; };
+    const bot = { registry: reg, entity: { position: new Vec3(0, 64, 0) }, entities: {}, food: 20, health: 20,
+        time: { timeOfDay: 1000, age: 1000 }, game: { dimension: 'overworld' }, inventory: { emptySlotCount: () => 20 }, on() {} };
+    for (const [i, a] of animals.entries()) bot.entities[i] = { name: a, position: new Vec3(3, 64, 3) };
+    const actions = {
+        collect: async (b, step) => {
+            if (maybeFail(`collect:${step.block}`)) return { detail: 'sim fail' };
+            if (step.tool && !inv[step.tool]) return { detail: 'no tool' };
+            const tools = gd.harvestTools(step.block);
+            if (tools && !tools.some(t => inv[t])) return { detail: 'need a pickaxe' };
+            add(step.item, Math.max(step.count, /_log$/.test(step.item) ? 3 : 1));
+            return { detail: 'sim collect' };
+        },
+        craft: async (b, step) => {
+            const recipes = gd.recipesFor(step.item);
+            for (const r of recipes) {
+                if (r.needsTable && !inv.crafting_table && !near.has('crafting_table')) continue;
+                const crafts = step.crafts || 1;
+                if (!Object.entries(r.ingredients).every(([k, c]) => (inv[k] || 0) >= c * crafts)) continue;
+                for (const [k, c] of Object.entries(r.ingredients)) add(k, -c * crafts);
+                add(step.item, r.yield * crafts);
+                if (r.needsTable && inv.crafting_table) { add('crafting_table', -1); near.add('crafting_table'); }
+                return { detail: 'sim craft' };
+            }
+            return { detail: 'missing ingredients' };
+        },
+        smelt: async (b, step) => {
+            if (!inv.furnace && !near.has('furnace')) return { detail: 'no furnace' };
+            if ((inv[step.input] || 0) < step.count) return { detail: 'do not have enough' };
+            const fuel = ['coal', 'charcoal'].find(f => inv[f]) || Object.keys(inv).find(k => /_planks$|_log$/.test(k));
+            if (!fuel) return { detail: 'no fuel' };
+            if (inv.furnace) { add('furnace', -1); near.add('furnace'); }
+            add(fuel, -Math.ceil(step.count / (/coal/.test(fuel) ? 8 : 1.5))); add(step.input, -step.count); add(step.item, step.count);
+            return { detail: 'sim smelt' };
+        },
+        kill: async (b, step) => { add(step.item, step.count); return { detail: 'sim kill' }; },
+        find: async () => ({ detail: 'nothing new' }),
+        eat: async (b, step) => { add(step.item, -1); b.food = 20; return { detail: 'ate' }; },
+        tossJunk: async (b, step) => { add(step.item, -step.count); return { detail: 'tossed' }; },
+        shelter: async () => ({ detail: 'ok' }), retreat: async () => ({ detail: 'ok' }),
+    };
+    const blocks = () => {
+        const m = new Map();
+        for (const w of world) m.set(w, { pos: new Vec3(5, 60, 5), d2: 50 });
+        for (const st of near) m.set(st, { pos: new Vec3(1, 64, 1), d2: 2 });
+        return m;
+    };
+    const agent = { name: 'sim', bot, isIdle: () => true, self_prompter: { isActive: () => false }, fatal: (w, e) => { throw e; },
+        actions: { runAction: async (label, fn) => { await fn(); return { success: true, message: '', interrupted: false, timedout: false }; }, stop: async () => {} } };
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hsim-'));
+    const h = new Harness(agent, { actions, inventoryOf: () => ({ ...inv }), scan: async () => blocks(), dir, specials: {} });
+    h.gd = gd;
+    return { h, inv, bot, near };
+}
+
+async function runUntil(s, pred, maxSteps) {
+    for (let i = 0; i < maxSteps; i++) {
+        await s.h.step();
+        if (pred()) return i + 1;
+    }
+    return null;
+}
+
+test('harness sim: empty inventory -> crafting table, wooden/stone pickaxe, furnace, iron pickaxe, diamond pickaxe', { timeout: 60000 }, async () => {
+    const s = sim();
+    const toStone = await runUntil(s, () => s.inv.stone_pickaxe > 0, 60);
+    assert.ok(toStone, 'stone pickaxe reached');
+    const toIron = await runUntil(s, () => s.inv.iron_pickaxe > 0, 150);
+    assert.ok(toIron, 'iron pickaxe reached');
+    const toDiamond = await runUntil(s, () => s.inv.diamond_pickaxe > 0, 200);
+    assert.ok(toDiamond, 'diamond pickaxe reached');
+    // on to the endgame items: obsidian, flint and steel, then the first special (portal)
+    let special = null;
+    s.h.opts.specials = { build_nether_portal: { fn: async () => { special = 'build_nether_portal'; return { detail: 'sim' }; }, min: 1 } };
+    const toPortal = await runUntil(s, () => special, 120);
+    assert.ok(toPortal, 'reached the portal special');
+    assert.ok(s.inv.obsidian >= 10 && s.inv.flint_and_steel > 0, `holds portal kit: ${JSON.stringify(s.inv)}`);
+    const done = Object.keys(s.h.mem.data.done);
+    for (const k of ['crafting_table:1', 'wooden_pickaxe:1', 'stone_pickaxe:1', 'furnace:1', 'iron_pickaxe:1', 'diamond_pickaxe:1']) assert.ok(done.includes(k), `milestone ${k}`);
+    const stats = s.h.mem.data.stats;
+    assert.ok(stats['craft:wooden_pickaxe'].a > 1, 'verified successes are learned');
+});
+
+test('harness sim: a failing tree is retried twice, banned, and another species is used (learning by verified failure)', { timeout: 30000 }, async () => {
+    const s = sim({ world: ['oak_log', 'birch_log', 'stone'], failFirst: { 'collect:birch_log': 99, 'collect:oak_log': 99 } });
+    // whichever log the planner tries first keeps failing; after 2 FALSE it must switch
+    const tried = new Set();
+    for (let i = 0; i < 8; i++) { await s.h.step(); for (const k of Object.keys(s.h.mem.data.stats)) if (k.startsWith('collect:')) tried.add(k); }
+    assert.ok(tried.has('collect:oak_log') && tried.has('collect:birch_log'), `both species tried: ${[...tried]}`);
+    assert.ok(s.h.mem.edgeCost('collect', 'oak_log') > 1);
+});
+
+test('harness sim: hunger with an animal in sight hunts it, then eats', { timeout: 30000 }, async () => {
+    const s = sim();
+    s.bot.food = 9;
+    await s.h.step();
+    assert.ok(s.inv.beef > 0, 'killed the cow for beef');
+    await s.h.step();
+    assert.equal(s.bot.food, 20, 'ate');
+});
+
+test('harness sim: inventory nearly full tosses junk, not tools', { timeout: 30000 }, async () => {
+    const s = sim();
+    s.inv.dirt = 50; s.inv.stone_pickaxe = 1;
+    s.bot.inventory.emptySlotCount = () => 1;
+    await s.h.step();
+    assert.equal(s.inv.dirt, undefined);
+    assert.equal(s.inv.stone_pickaxe, 1);
+});
+
+test('harness sim: wrong dimension for a goal routes to the portal special', { timeout: 30000 }, async () => {
+    const s = sim();
+    let called = null;
+    s.h.opts.specials = { enter_nether: { fn: async () => { called = 'enter_nether'; return { detail: 'x' }; }, min: 1 } };
+    // everything up to the blaze rods is done
+    s.h.mem.data.portals = { overworld: { x: 0, y: 64, z: 0 } };
+    s.h.mem.data.visited = {};
+    const st = { inv: {} };
+    const g = { item: 'blaze_rod', count: 7, dim: 'the_nether', key: 'blaze_rod:7' };
+    s.h._isParked = () => false;
+    const orig = (await import('../src/harness/curriculum.js'));
+    // drive step() with a forced goal
+    s.h.survivalStep = () => ({ goal: g, why: 'test' });
+    await s.h.step();
+    assert.equal(called, 'enter_nether');
+});
+
+test('harness sim: full ladder to the Ender Dragon (specials stubbed by dimension/world effects)', { timeout: 120000 }, async () => {
+    const s = sim({ world: ['oak_log', 'stone', 'coal_ore', 'iron_ore', 'diamond_ore', 'obsidian', 'gravel'], animals: ['cow', 'blaze', 'enderman'] });
+    const mem = s.h.mem; const bot = s.bot;
+    const order = [];
+    const setDim = (d) => { bot.game.dimension = d; mem.data.visited = mem.data.visited || {}; mem.data.visited[d] = 'sim'; };
+    s.h.opts.specials = {
+        build_nether_portal: { min: 1, fn: async () => { order.push('portal'); s.inv.obsidian -= 10; mem.data.portals = { overworld: { x: 0, y: 64, z: 0 } }; return {}; } },
+        enter_nether: { min: 1, fn: async () => { order.push('nether'); setDim('the_nether'); return {}; } },
+        go_overworld: { min: 1, fn: async () => { order.push('overworld'); setDim('overworld'); return {}; } },
+        locate_stronghold: { min: 1, fn: async () => { order.push('locate'); mem.rememberBlock('end_portal_frame', new Vec3(500, 30, 500), 'overworld'); return {}; } },
+        activate_end_portal: { min: 1, fn: async () => { order.push('end'); s.inv.ender_eye -= 12; setDim('the_end'); return {}; } },
+        kill_ender_dragon: { min: 1, fn: async () => { order.push('dragon'); mem.data.dragonDead = true; return {}; } },
+    };
+    const won = await runUntil(s, () => mem.data.dragonDead, 600);
+    assert.ok(won, `dragon killed; order ${order.join(',')}; inv ${JSON.stringify(s.inv)}`);
+    assert.deepEqual(order, ['portal', 'nether', 'overworld', 'locate', 'end', 'dragon']);
+    await s.h.step();
+    assert.ok(mem.data.done['special:kill_ender_dragon'], 'win milestone recorded');
+});
+
+test('harness travel routes: overworld is the hub; no exit from the end', async () => {
+    const { travelSpecial } = await import('../src/harness/harness.js');
+    assert.equal(travelSpecial('overworld', 'the_nether').special, 'enter_nether');
+    assert.equal(travelSpecial('the_nether', 'the_end').special, 'go_overworld');
+    assert.equal(travelSpecial('overworld', 'the_end').special, 'activate_end_portal');
+    assert.equal(travelSpecial('the_end', 'overworld'), null);
+});

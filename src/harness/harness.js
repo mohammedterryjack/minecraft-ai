@@ -9,10 +9,29 @@ import * as world from '../agent/library/world.js';
 import { makeGameData } from './gamedata.js';
 import { Planner } from './planner.js';
 import { HarnessMemory } from './memory.js';
-import { nextLadderGoal, ladderDone, LADDER, NIGHT } from './curriculum.js';
+import { nextLadderGoal, ladderDone, LADDER, NIGHT, entryKey } from './curriculum.js';
 import { ACTIONS, TIMEOUT_MIN, nearestBlock, nearestEntity } from './actions.js';
 import { verify } from './verify.js';
 import { scanNearby } from './perception.js';
+import { buildNetherPortal, usePortal, locateStronghold, activateEndPortal, fightDragon, SPECIAL_DONE } from './specials.js';
+
+// Route between dimensions; null if there is no way from here (the end has no exit until the dragon dies).
+export function travelSpecial(from, to) {
+    if (from === to) return null;
+    if (from === 'the_nether') return { special: 'go_overworld', to: 'overworld' };   // any target: back to the hub first
+    if (from === 'overworld' && to === 'the_nether') return { special: 'enter_nether', to: 'the_nether' };
+    if (from === 'overworld' && to === 'the_end') return { special: 'activate_end_portal', to: 'the_end' };
+    return null;
+}
+
+const SPECIALS = {
+    build_nether_portal: { fn: buildNetherPortal, min: 6 },
+    enter_nether: { fn: (bot, mem) => usePortal(bot, mem, 'nether_portal'), min: 3 },
+    go_overworld: { fn: (bot, mem) => usePortal(bot, mem, 'nether_portal'), min: 3 },
+    locate_stronghold: { fn: locateStronghold, min: 10 },
+    activate_end_portal: { fn: activateEndPortal, min: 5 },
+    kill_ender_dragon: { fn: fightDragon, min: 10 },
+};
 import { setBotApiDurationStore } from '../utils/bot_api_timing.js';
 import { setCallDurationStore } from '../models/call_durations.js';
 import { setMovementStore } from '../utils/movement_model.js';
@@ -25,7 +44,7 @@ const JUNK = new Set(['dirt', 'gravel', 'andesite', 'diorite', 'granite', 'tuff'
 const FOOD_ANIMALS = ['cow', 'pig', 'sheep', 'chicken', 'rabbit', 'mooshroom'];
 const FOOD_OF = { cow: 'beef', pig: 'porkchop', sheep: 'mutton', chicken: 'chicken', rabbit: 'rabbit', mooshroom: 'beef' };
 const FOOD_GOALS = ['sweet_berries', 'apple', 'carrot', 'potato', 'baked_potato', 'beetroot', 'melon_slice', 'dried_kelp', 'cooked_beef', 'cooked_porkchop', 'cooked_mutton', 'cooked_chicken', 'beef', 'porkchop', 'mutton', 'chicken', 'bread', 'cooked_cod', 'cooked_salmon'];
-const REMEMBER = /(_log|_ore|crafting_table|furnace|chest|_bed|obsidian|lava|water|sand|gravel|clay)$/;
+const REMEMBER = /(_log|_ore|crafting_table|furnace|chest|_bed|obsidian|lava|water|sand|gravel|clay|end_portal_frame|nether_portal|nether_bricks|soul_sand)$/;
 const HOSTILE = /^(zombie|husk|drowned|skeleton|stray|spider|cave_spider|creeper|witch|pillager|vindicator|slime|phantom|enderman_angry|bogged|breeze)$/;
 
 function rotateLog(fp, max, keep) {
@@ -37,8 +56,11 @@ function rotateLog(fp, max, keep) {
 }
 
 export class Harness {
-    constructor(agent) {
+    // opts (tests/simulation): { actions, inventoryOf(bot), scan(bot), dir }
+    constructor(agent, opts = {}) {
         this.agent = agent;
+        this.opts = opts;
+        this.actions = opts.actions || ACTIONS;
         this.isHarness = true;
         this.skills = [];   // coder.js lists learned skill names; the harness has none (no code generation)
         this.running = false;
@@ -50,7 +72,7 @@ export class Harness {
         this.startedAt = Date.now();
         this.trace = [];           // verified steps toward the current goal (for macros)
         this.status = { goal: null, plan: [], action: null, verdict: null, note: 'booting' };
-        this.dir = `./bots/${agent.name}/harness`;
+        this.dir = opts.dir || `./bots/${agent.name}/harness`;
         this.mem = new HarnessMemory(this.dir);
         this.died = false;
         this.shelteredNight = -1;
@@ -108,6 +130,7 @@ export class Harness {
         if (!this.gd) {
             this.gd = makeGameData(bot.registry);
             bot.on('death', () => { this.died = true; });
+            bot.on('entityDead', (e) => { if (e && e.name === 'ender_dragon') { this.mem.data.dragonDead = new Date().toISOString(); this.mem.save(); console.log('[harness] MILESTONE ender_dragon killed'); } });
         }
         this.running = true;
         this.step().catch(e => {
@@ -122,7 +145,7 @@ export class Harness {
         const mem = this.mem;
         const dim = String(bot.game && bot.game.dimension || 'overworld').replace('minecraft:', '');
         const t0 = Date.now();
-        const blocks = await scanNearby(bot, { r: 24, dy: 12 });
+        const blocks = this.opts.scan ? await this.opts.scan(bot) : await scanNearby(bot, { r: 24, dy: 12 });
         const scanMs = Date.now() - t0;
         if (scanMs > 3000) console.log(`[harness] slow scan ${scanMs} ms`);
         const here = bot.entity.position;
@@ -135,8 +158,8 @@ export class Harness {
         }
         const within = (name, rad) => { const v = blocks.get(name); return !!v && v.d2 <= rad * rad; };
         const withinFamily = (name, rad) => { for (const n of familyOf(name, blocks)) if (within(n, rad)) return true; return false; };
-        return {
-            inv: world.getInventoryCounts(bot),
+        const st = {
+            inv: this.opts.inventoryOf ? this.opts.inventoryOf(bot) : world.getInventoryCounts(bot),
             pos: here.clone(),
             food: bot.food, health: bot.health,
             time: bot.time ? bot.time.timeOfDay : 0,
@@ -149,6 +172,9 @@ export class Harness {
             entityNear: (name) => ents.has(name),
             sees: (kind, target) => kind === 'entity' ? ents.has(target) : withinFamily(target, 48),
         };
+        st.specialDone = (name) => !!(SPECIAL_DONE[name] && SPECIAL_DONE[name](st, mem));
+        st.everDone = (key) => !!(mem.data.done && mem.data.done[key]);
+        return st;
     }
 
     _banned(kind, target) { const u = this.bans.get(`${kind}:${target}`); return u !== undefined && u > Date.now(); }
@@ -233,12 +259,17 @@ export class Harness {
             if (!goal) { this._idle('ladder exhausted or all parked'); return; }
             why = 'tech tree';
         }
-        if (goal.special) {
-            console.log(`[harness] special step "${goal.special}" is not implemented yet; parked`);
-            this.parked.set(goal.key, Date.now() + PARK_MS * 4);
-            this._status(goal, [], null, null, `special ${goal.special} not implemented`);
-            return;
+        if (goal.dim && goal.dim !== state.dim) {
+            // Wrong dimension for this goal: travel first (overworld is the hub: nether and end portals both start there).
+            const travel = travelSpecial(state.dim, goal.dim);
+            if (!travel) {
+                console.log(`[harness] goal ${goal.key} needs ${goal.dim} but no route from ${state.dim}; parked 15 min`);
+                this.parked.set(goal.key, Date.now() + PARK_MS); return;
+            }
+            why = `${goal.key} needs ${goal.dim}`;
+            goal = { special: travel.special, key: `special:${travel.special}`, travelTo: travel.to };
         }
+        if (goal.special) { await this._runSpecial(goal, state, why); return; }
         let plan = [];
         if (!step) {
             const r = this.planner(state).plan({ item: goal.item, count: goal.count }, state.inv);
@@ -254,7 +285,7 @@ export class Harness {
         const label = stepLabel(step);
         console.log(`[harness] goal ${goal.key} (${why}); plan ${plan.length ? plan.map(stepLabel).join(' > ') : label}; doing ${label}`);
         this._status(goal, plan, label, null, why);
-        const fn = ACTIONS[step.action];
+        const fn = this.actions[step.action];
         if (!fn) throw new Error(`[harness] no action ${step.action}`);
         this.died = false;
         const t0 = Date.now();
@@ -293,21 +324,52 @@ export class Harness {
                 const g = (this.goalFails.get(goal.key) || 0) + 1;
                 this.goalFails.set(goal.key, g);
                 console.log(`[harness] ${label} failed twice (${v.failure}); edge ${banKind}:${banTarget} banned 10 min (goal fails ${g})`);
-                if (g >= 3) { this.parked.set(goal.key, Date.now() + PARK_MS); this.goalFails.delete(goal.key); console.log(`[harness] goal ${goal.key} parked 15 min`); }
+                if (g >= 3) {
+                    this.parked.set(goal.key, Date.now() + PARK_MS); this.goalFails.delete(goal.key);
+                    this.mem.addNote(`${goal.key}: parked after repeated ${v.failure} on ${label}`);
+                    console.log(`[harness] goal ${goal.key} parked 15 min`);
+                }
             }
         }
         this._status(goal, plan, label, `${v.verdict}${v.failure ? ' ' + v.failure : ''}`, detail);
         this.mem.save();
     }
 
+    async _runSpecial(goal, state, why) {
+        const bot = this.agent.bot;
+        const sp = (this.opts.specials || SPECIALS)[goal.special];
+        if (!sp) { this.parked.set(goal.key, Date.now() + PARK_MS * 4); console.log(`[harness] special ${goal.special} has no action; parked`); return; }
+        const label = `special ${goal.special}`;
+        console.log(`[harness] goal ${goal.key} (${why}); plan ${label}; doing ${label}`);
+        this._status(goal, [label], label, null, why);
+        const t0 = Date.now(); let detail = '';
+        const run = await this.agent.actions.runAction(`harness:${label}`, async () => { const r = await sp.fn(bot, this.mem); detail = r && r.detail || ''; }, { timeout: sp.min });
+        const secs = (Date.now() - t0) / 1000;
+        if (!bot.entity) return;
+        const after = await this.snapshot();
+        // Travel is verified by the dimension reached; other specials by their own world-state predicate.
+        const done = goal.travelTo ? after.dim === goal.travelTo
+            : goal.special === 'enter_nether' ? after.dim === 'the_nether'
+            : goal.special === 'go_overworld' ? after.dim === 'overworld' : after.specialDone(goal.special);
+        const verdict = done ? 'TRUE' : (run.interrupted && !run.timedout ? 'UNKNOWN' : 'FALSE');
+        this.mem.record('special', goal.special, verdict, secs);
+        console.log(`[harness] VERIFY ${label}: ${verdict} gained ${done ? 1 : 0} in ${secs.toFixed(1)}s; p=${this.mem.successRate('special', goal.special).toFixed(2)}; ${detail}`);
+        this.mem.logEvent('actions', { goal: goal.key, action: 'special', target: goal.special, verdict, secs: Math.round(secs), pos: fmtPos(state.pos), detail });
+        if (!done) {
+            const n = (this.goalFails.get(goal.key) || 0) + 1; this.goalFails.set(goal.key, n);
+            if (n >= 3) { this.parked.set(goal.key, Date.now() + PARK_MS); this.goalFails.delete(goal.key); this.mem.addNote(`${goal.special}: 3 tries failed (${detail})`); console.log(`[harness] goal ${goal.key} parked 15 min`); }
+        } else this.goalFails.delete(goal.key);
+        this._status(goal, [label], label, verdict, detail);
+        this.mem.save();
+    }
+
     _markMilestones(state) {
         for (const e of LADDER) {
-            if (e.special) continue;
-            const k = `${e.item}:${e.count}`;
+            const k = entryKey(e);
             this.mem.data.done = this.mem.data.done || {};
             if (!this.mem.data.done[k] && ladderDone(e, state)) {
                 this.mem.data.done[k] = new Date().toISOString();
-                this.mem.milestone(e.item, (Date.now() - this.startedAt) / 1000);
+                this.mem.milestone(k, (Date.now() - this.startedAt) / 1000);
                 if (this.trace.length) this.mem.recordMacro(k, this.trace);
                 this.trace = [];
                 console.log(`[harness] MILESTONE ${k} reached ${Math.round((Date.now() - this.startedAt) / 1000)}s after boot`);
@@ -324,7 +386,7 @@ export class Harness {
     _status(goal, plan, action, verdict, note) {
         const bot = this.agent.bot;
         let inv = null;
-        try { inv = world.getInventoryCounts(bot); } catch (e) { inv = null; }
+        try { inv = this.opts.inventoryOf ? this.opts.inventoryOf(bot) : world.getInventoryCounts(bot); } catch (e) { inv = null; }
         this.status = { t: new Date().toISOString(), food: bot && bot.food, health: bot && bot.health, pos: bot && bot.entity ? fmtPos(bot.entity.position) : null, inv, goal: goal ? goal.key : null, plan: (plan || []).map(stepLabel).slice(0, 12), action, verdict: verdict || this.status.verdict, note: String(note || '').slice(0, 200) };
         try { fs.writeFileSync(path.join(this.dir, 'status.json'), JSON.stringify(this.status)); } catch (e) { /* status is for the overlay only */ }
     }

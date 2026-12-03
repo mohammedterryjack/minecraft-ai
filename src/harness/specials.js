@@ -1,0 +1,170 @@
+// Endgame special steps (P4): things the item planner cannot express. Each is a typed action with a completion
+// predicate checked against fresh state (VERIFY). Route follows the standard any% order (Voyager/Odyssey task ladders,
+// speedrun knowledge): portal -> nether (blaze rods, pearls) -> back -> eyes -> stronghold -> end portal -> dragon.
+import * as skills from '../agent/library/skills.js';
+import Vec3 from 'vec3';
+import { scanNearby } from './perception.js';
+
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+const dimOf = (bot) => String(bot.game && bot.game.dimension || 'overworld').replace('minecraft:', '');
+
+// Corner-less 4x5 frame in the x-y plane at z: 10 obsidian, cobblestone corners as scaffolding.
+export function portalLayout(o) {
+    const obs = [], corners = [], interior = [];
+    for (const dx of [1, 2]) { obs.push(o.offset(dx, 0, 0)); obs.push(o.offset(dx, 4, 0)); }
+    for (const dx of [0, 3]) for (const dy of [1, 2, 3]) obs.push(o.offset(dx, dy, 0));
+    for (const dx of [0, 3]) for (const dy of [0, 4]) corners.push(o.offset(dx, dy, 0));
+    for (const dx of [1, 2]) for (const dy of [1, 2, 3]) interior.push(o.offset(dx, dy, 0));
+    return { obs, corners, interior, light: o.offset(1, 0, 0) };
+}
+
+async function placeAt(bot, name, p) {
+    const b = bot.blockAt(p);
+    if (b && b.name === name) return true;
+    if (b && b.name !== 'air' && b.name !== 'cave_air' && b.name !== 'water' && b.name !== 'lava') await skills.breakBlockAt(bot, p.x, p.y, p.z);
+    return skills.placeBlock(bot, name, p.x, p.y, p.z, 'bottom');
+}
+
+export async function buildNetherPortal(bot, mem) {
+    const inv = Object.fromEntries(bot.inventory.items().map(i => [i.name, 0]));
+    for (const i of bot.inventory.items()) inv[i.name] += i.count;
+    if ((inv.obsidian || 0) < 10 || !inv.flint_and_steel) return { detail: `need 10 obsidian + flint_and_steel (have ${inv.obsidian || 0})` };
+    const fill = ['cobblestone', 'cobbled_deepslate', 'dirt', 'stone'].find(n => (inv[n] || 0) >= 4);
+    if (!fill) return { detail: 'need 4 cobblestone/dirt for frame corners' };
+    const o = bot.entity.position.floored().offset(2, 0, 0);
+    const L = portalLayout(o);
+    for (const p of L.interior) { const b = bot.blockAt(p); if (b && b.name !== 'air') await skills.breakBlockAt(bot, p.x, p.y, p.z); if (bot.interrupt_code) return { detail: 'interrupted' }; }
+    for (const p of L.corners) { await placeAt(bot, fill, p); if (bot.interrupt_code) return { detail: 'interrupted' }; }
+    for (const p of [...L.obs].sort((a, b) => a.y - b.y)) { await placeAt(bot, 'obsidian', p); if (bot.interrupt_code) return { detail: 'interrupted' }; }
+    const fs = bot.inventory.items().find(i => i.name === 'flint_and_steel');
+    await bot.equip(fs, 'hand');
+    const base = bot.blockAt(L.light);
+    await skills.goToPosition(bot, L.light.x, L.light.y + 1, L.light.z - 2, 2);
+    await bot.lookAt(base.position.offset(0.5, 1, 0.5));
+    await bot.activateBlock(base, new Vec3(0, 1, 0));
+    await sleep(1000);
+    const lit = bot.blockAt(L.light.offset(0, 1, 0));
+    if (lit && lit.name === 'nether_portal') {
+        mem.data.portals = mem.data.portals || {};
+        mem.data.portals.overworld = { x: L.light.x, y: L.light.y + 1, z: L.light.z };
+        return { detail: 'portal lit' };
+    }
+    return { detail: `portal not lit (${lit ? lit.name : 'unknown'})` };
+}
+
+// Walk into the nearest portal of `blockName` and wait for the dimension change.
+export async function usePortal(bot, mem, blockName = 'nether_portal') {
+    const from = dimOf(bot);
+    let target = null;
+    const m = await scanNearby(bot, { r: 24, dy: 12 });
+    if (m.has(blockName)) target = m.get(blockName).pos;
+    if (!target && mem.data.portals && mem.data.portals[from]) { const q = mem.data.portals[from]; target = new Vec3(q.x, q.y, q.z); }
+    if (!target) return { detail: `no ${blockName} known in ${from}` };
+    await skills.goToPosition(bot, target.x + 0.5, target.y, target.z + 0.5, 0);
+    for (let i = 0; i < 20 && dimOf(bot) === from; i++) { await sleep(1000); if (bot.interrupt_code) break; }
+    const to = dimOf(bot);
+    if (to !== from) {
+        mem.data.portals = mem.data.portals || {};
+        mem.data.portals[to] = { x: Math.floor(bot.entity.position.x), y: Math.floor(bot.entity.position.y), z: Math.floor(bot.entity.position.z) };
+        mem.data.visited = mem.data.visited || {}; mem.data.visited[to] = new Date().toISOString();
+        return { detail: `entered ${to}` };
+    }
+    return { detail: `still in ${from}` };
+}
+
+// Eye of ender triangulation: throw, read the eye's horizontal heading, travel along it; when the eye rises almost
+// vertically the stronghold is underneath -> dig down until an end_portal_frame is in the scan.
+export function eyeHeading(p1, p2) {
+    const dx = p2.x - p1.x, dz = p2.z - p1.z, h = Math.hypot(dx, dz);
+    return { dx: h ? dx / h : 0, dz: h ? dz / h : 0, horizontal: h, vertical: p2.y - p1.y };
+}
+
+export async function locateStronghold(bot, mem) {
+    const m0 = await scanNearby(bot, { r: 24, dy: 24 });
+    if (m0.has('end_portal_frame')) { mem.rememberBlock('end_portal_frame', m0.get('end_portal_frame').pos, dimOf(bot)); return { detail: 'end portal frame in sight' }; }
+    const eye = bot.inventory.items().find(i => i.name === 'ender_eye');
+    if (!eye) return { detail: 'no ender_eye' };
+    await bot.equip(eye, 'hand');
+    await bot.look(bot.entity.yaw, 0.3);
+    bot.activateItem();
+    await sleep(400);
+    const find = () => Object.values(bot.entities).filter(e => e.name === 'eye_of_ender').sort((a, b) => a.position.distanceTo(bot.entity.position) - b.position.distanceTo(bot.entity.position))[0];
+    const e1 = find(); if (!e1) return { detail: 'thrown eye not seen' };
+    const p1 = e1.position.clone(); await sleep(1200);
+    const e2 = find(); const p2 = (e2 || e1).position.clone();
+    const h = eyeHeading(p1, p2);
+    mem.data.stronghold = mem.data.stronghold || { throws: [] };
+    mem.data.stronghold.throws.push({ at: { x: Math.floor(bot.entity.position.x), z: Math.floor(bot.entity.position.z) }, dx: h.dx, dz: h.dz, t: Date.now() });
+    await sleep(2500);   // let the eye drop and pick it up (it shatters 20% of the time)
+    await skills.pickupNearbyItems(bot).catch(() => {});
+    if (h.horizontal < 0.3 && h.vertical > 0) {
+        for (let i = 0; i < 8; i++) {
+            await skills.digDown(bot, 8);
+            const m = await scanNearby(bot, { r: 24, dy: 16 });
+            if (m.has('end_portal_frame')) { mem.rememberBlock('end_portal_frame', m.get('end_portal_frame').pos, dimOf(bot)); return { detail: 'stronghold found below' }; }
+            if (bot.interrupt_code) break;
+        }
+        return { detail: 'eye pointed down but no frame found yet' };
+    }
+    const p = bot.entity.position;
+    const ok = await skills.travelTo(bot, Math.round(p.x + h.dx * 250), Math.round(p.y), Math.round(p.z + h.dz * 250), 20);
+    return { detail: `followed eye 250 blocks (${ok ? 'arrived' : 'partial'})` };
+}
+
+export async function activateEndPortal(bot, mem) {
+    let m = await scanNearby(bot, { r: 12, dy: 6 });
+    if (!m.has('end_portal') && !m.has('end_portal_frame')) {
+        // Go back to the remembered stronghold portal room (also the route back to the end after a death).
+        const k = mem.knownBlock('end_portal_frame', bot.entity.position, 100000, dimOf(bot));
+        if (!k) return { detail: 'no end_portal_frame known' };
+        await skills.travelTo(bot, k.x, k.y, k.z, 40);
+        m = await scanNearby(bot, { r: 12, dy: 6 });
+    }
+    if (m.has('end_portal')) return usePortal(bot, mem, 'end_portal');
+    const frameId = bot.registry.blocksByName.end_portal_frame.id;
+    const frames = bot.findBlocks({ matching: frameId, maxDistance: 16, count: 12 }).map(p => bot.blockAt(p)).filter(Boolean);
+    if (!frames.length) return { detail: 'no end_portal_frame near' };
+    let placed = 0;
+    for (const f of frames) {
+        const props = f.getProperties ? f.getProperties() : {};
+        if (props.eye === true || props.eye === 'true') continue;
+        const eye = bot.inventory.items().find(i => i.name === 'ender_eye');
+        if (!eye) return { detail: `out of eyes after ${placed}` };
+        await skills.goToPosition(bot, f.position.x, f.position.y + 1, f.position.z, 3);
+        await bot.equip(eye, 'hand');
+        await bot.lookAt(f.position.offset(0.5, 1, 0.5));
+        await bot.activateBlock(f, new Vec3(0, 1, 0));
+        placed++;
+        await sleep(300);
+        if (bot.interrupt_code) break;
+    }
+    await sleep(1000);
+    const m2 = await scanNearby(bot, { r: 12, dy: 6 });
+    if (m2.has('end_portal')) return usePortal(bot, mem, 'end_portal');
+    return { detail: `placed ${placed} eyes; portal not open yet` };
+}
+
+// Best effort: shoot/strike reachable end crystals first, then hit the dragon when it perches at the fountain.
+export async function fightDragon(bot) {
+    if (dimOf(bot) !== 'the_end') return { detail: 'not in the end' };
+    for (let i = 0; i < 10; i++) {
+        const crystal = Object.values(bot.entities).find(e => e.name === 'end_crystal' && e.position.distanceTo(bot.entity.position) < 6);
+        if (crystal) { await skills.attackEntity(bot, crystal, true); continue; }
+        const dragon = Object.values(bot.entities).find(e => e.name === 'ender_dragon');
+        if (dragon && dragon.position.distanceTo(bot.entity.position) < 8) { await skills.attackEntity(bot, dragon, false); continue; }
+        await skills.goToPosition(bot, 0, 64, 0, 4);   // the fountain at (0, ~64, 0): the dragon perches here
+        await sleep(2000);
+        if (bot.interrupt_code) break;
+    }
+    const alive = Object.values(bot.entities).some(e => e.name === 'ender_dragon');
+    return { detail: alive ? 'dragon still alive' : 'no dragon in sight' };
+}
+
+// Completion predicates (VERIFY for specials), over the harness snapshot + memory.
+export const SPECIAL_DONE = {
+    build_nether_portal: (s, mem) => !!(mem.data.portals && mem.data.portals.overworld) || !!(mem.data.visited && mem.data.visited.the_nether),
+    enter_nether: (s, mem) => !!(mem.data.visited && mem.data.visited.the_nether),
+    locate_stronghold: (s, mem) => !!mem.knownBlock('end_portal_frame', s.pos, 100000, 'overworld') || s.dim === 'the_end',
+    activate_end_portal: (s, mem) => s.dim === 'the_end' || !!(mem.data.visited && mem.data.visited.the_end),
+    kill_ender_dragon: (s, mem) => !!mem.data.dragonDead,
+};

@@ -127,13 +127,16 @@ export class Planner {
             replaceInto(sim, tool.sim);
             const steps = [...tool.steps];
             let cost = tool.cost;
-            const per = 2 * this.ctx.edgeCost('collect', b);
+            const chance = this.ctx.gd.dropChance ? this.ctx.gd.dropChance(item, b) : 1;
+            const per = 2 * this.ctx.edgeCost('collect', b) / chance;
             if (!present) {
                 cost += (known ? 8 : 40) * this.ctx.edgeCost('find', b);
                 steps.push({ action: 'find', kind: 'block', target: b });
             }
             cost += per * deficit;
-            steps.push({ action: 'collect', block: b, item, count: deficit, tool: tool.tool });
+            const st = { action: 'collect', block: b, item, count: deficit, tool: tool.tool };
+            if (chance < 1) st.chance = chance;
+            steps.push(st);
             sim[item] = (sim[item] || 0) + deficit;
             if (!best || cost < best.cost) best = { cost, steps, sim };
         }
