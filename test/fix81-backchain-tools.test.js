@@ -403,12 +403,12 @@ describe('fix81: a reported need uses the game data when no learned producer exi
         assert.deepStrictEqual(v.progress.subgoals.map(e => e.task), ['Craft 4 stick', 'Mine 1 iron_ore']);
         assert.deepStrictEqual(v.progress.subgoals[0].chain, ['iron_ore']);
     });
-    it('a learned producer is preferred and its edge is not a game-data edge', () => {
+    it('fix232: the subgoal is the canonical game-data goal even when a learned producer exists (routing picks the skill)', () => {
         const v = mkV({ inv: {}, nearby: ['oak_log'] });
         v._subgoalToObtainItem = (item) => (item === 'stick' ? 'craftSticks' : null);
         v._chainNeeds('Craft 1 stone_pickaxe', [{ item: 'stick', count: 2, reason: 'ingredients', source: 'reported' }], v.observe());
-        assert.deepStrictEqual(v.progress.subgoals.map(e => [e.task, e.edge === undefined ? 'retry' : e.edge]), [['craftSticks', null], ['Craft 1 stone_pickaxe', 'retry']]);
-        assert.strictEqual(v.progress.recipeEdges.stick, undefined);
+        assert.deepStrictEqual(v.progress.subgoals.map(e => [e.task, e.edge === undefined ? 'retry' : e.edge]), [['Craft 2 stick', 'stick'], ['Craft 1 stone_pickaxe', 'retry']]);
+        assert.ok(v.progress.recipeEdges.stick, 'the canonical goal registers its producer edge');
     });
     it('an open goal whose run reported nothing has no needs (the model decomposes it)', () => {
         const v = mkV({ inv: {}, nearby: [] });

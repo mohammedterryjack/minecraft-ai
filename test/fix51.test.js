@@ -1033,13 +1033,17 @@ describe('fix51 issue 20: ensureCraftingTable dependency chain', async () => {
             equipment: { heldItem: null, offHand: null, helmet: null, chestplate: null, leggings: null, boots: null },
             pos: { x: 0, y: 64, z: 0 }
         });
+        // fix232: the game-data plan for the need (stubbed: the registry is not part of this fixture)
+        v._obtainPlanner = () => ({ prerequisites: (item, count) => ({ task: `Craft ${count} ${item}`, how: 'craft', plan: [`Collect 1 oak_log`, `Craft ${count} ${item}`], cycles: [], steps: [], ties: [] }) });
         // fix81: the structured need (was bot.__prereqFail) is chained by _chainNeeds
         assert.strictEqual(v._chainNeeds('craft one iron pickaxe', [], v.observe()), false, 'no structured need -> no decomposition');
         const ok = v._chainNeeds('craft one iron pickaxe', [{ item: 'oak_planks', count: 2, reason: 'ingredients', source: 'reported' }], v.observe());
         assert.strictEqual(ok, true);
         assert.ok(v.progress.subgoals.length >= 1);
         const sub = v.progress.subgoals[0].task.toLowerCase();
-        assert.ok(sub.includes('oak_log') || sub.includes('log'), `expected log producer subgoal, got: ${sub}`);
+        // fix232: the subgoal is the canonical game-data goal for the missing planks (the plan crafts them from a log);
+        //         the learned producers are picked by routing when it runs, not copied in as task text
+        assert.strictEqual(sub, 'craft 2 oak_planks', `expected the canonical plank goal, got: ${sub}`);
         assert.ok(!sub.includes('pickaxe'), `should not retry pickaxe as subgoal, got: ${sub}`);
     });
 });
