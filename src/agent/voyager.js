@@ -4456,7 +4456,13 @@ Use only c; no other globals.`;
         }
         if (goal && ['mine', 'collect', 'gather', 'chop'].includes(goal.verb) && goal.item.endsWith('_log') && has('collectLogs'))
             return { name: 'collectLogs', call: `await collectLogs(bot, ${goal.count}, ${JSON.stringify(goal.item)});` };
-        if (goal && ['get', 'obtain'].includes(goal.verb) && has('obtainItem') && this._routeProducesFit('obtainItem', [goal.item]))
+        // fix225: the get/obtain verb route needs the same learned evidence fix100 requires before a failed craft is rerouted to
+        //        obtainItem (_routeFit: its measured effects or confirmed produces include the item). fix86's "empty produces is no
+        //        evidence" let it route on the verb alone; obtainItem has never produced anything (live index: 0 success / 115 fail,
+        //        effects []), so every "Obtain N <item>" went to it and failed (live 3 Dec: "Obtain 1 egg" -> craftItem fallthrough,
+        //        +0 egg) while the craft precheck refused the same route for the same lack of evidence. Without evidence the goal
+        //        goes on to the learned/code-model path like any other unrouted goal.
+        if (goal && ['get', 'obtain'].includes(goal.verb) && has('obtainItem') && this._routeFit(this.skills.find(s => s.name === 'obtainItem' && !s.demoted), [goal.item]).fits)
             return { name: 'obtainItem', call: `await obtainItem(bot, ${JSON.stringify(goal.item)}, ${goal.count});` };
         if (goal && ['mine', 'collect', 'gather', 'chop'].includes(goal.verb) && this.skills.some(s => s.name === 'mineBlocks') && this._routeProducesFit('mineBlocks', [goal.item]))
             return { name: 'mineBlocks', call: `await mineBlocks(bot, ${JSON.stringify(goal.item)}, ${goal.count});` };
