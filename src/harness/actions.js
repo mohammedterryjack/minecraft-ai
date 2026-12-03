@@ -48,7 +48,7 @@ export async function actFind(bot, step, mem) {
         if (isEntity) return nearestEntity(bot, step.target, 32);
         const m = await scanNearby(bot, { r: 24, dy: 12 });
         lastSeen = null;
-        for (const n of familyOf(step.target, m)) { const v = m.get(n); if (v && (!lastSeen || v.d2 < lastSeen.d2)) lastSeen = v; }
+        for (const n of (/_log$/.test(step.target) ? familyOf(step.target, m) : [step.target])) { const v = m.get(n); if (v && (!lastSeen || v.d2 < lastSeen.d2)) lastSeen = v; }
         if (lastSeen) mem.rememberBlock(step.target, lastSeen.pos, dim);
         return lastSeen;
     };

@@ -172,3 +172,23 @@ test('harness travel routes: overworld is the hub; no exit from the end', async 
     assert.equal(travelSpecial('overworld', 'the_end').special, 'activate_end_portal');
     assert.equal(travelSpecial('the_end', 'overworld'), null);
 });
+
+test('harness sim: live 22:35 loop - ore seen only as the other variant does not spin find forever', { timeout: 30000 }, async () => {
+    const s = sim({ world: ['oak_log', 'stone', 'coal_ore', 'crafting_table', 'furnace'], failFirst: { 'collect:coal_ore': 99 } });
+    Object.assign(s.inv, { stone_pickaxe: 1, wooden_pickaxe: 1, stone_sword: 1, stone_axe: 1, furnace: 1, crafting_table: 1 });
+    s.h.mem.rememberBlock('deepslate_coal_ore', new Vec3(100, -10, 100), 'overworld');
+    const labels = [];
+    const log = console.log; console.log = (m, ...r) => { if (String(m).includes('doing find deepslate_coal_ore')) labels.push(m); };
+    try { for (let i = 0; i < 20; i++) await s.h.step(); } finally { console.log = log; }
+    assert.ok(labels.length <= 4, `find deepslate_coal_ore attempted ${labels.length}x`);
+});
+
+test('harness sim: INVENTORY_FULL failure forces a junk toss on the next step', { timeout: 30000 }, async () => {
+    const s = sim();
+    s.inv.dirt = 30;
+    s.h.actions.collect = async () => ({ detail: 'PREREQUISITE FAILED: no free slot for oak_log' });
+    await s.h.step();
+    assert.equal(s.h.forceToss, true);
+    await s.h.step();
+    assert.equal(s.inv.dirt, undefined, 'dirt tossed');
+});
