@@ -12,6 +12,9 @@ import { HarnessMemory } from './memory.js';
 import { nextLadderGoal, ladderDone, LADDER, NIGHT } from './curriculum.js';
 import { ACTIONS, TIMEOUT_MIN, nearestBlock, nearestEntity } from './actions.js';
 import { verify } from './verify.js';
+import { setBotApiDurationStore } from '../utils/bot_api_timing.js';
+import { setCallDurationStore } from '../models/call_durations.js';
+import { setMovementStore } from '../utils/movement_model.js';
 
 const PLAYER_QUIET_MS = 90 * 1000;
 const PARK_MS = 15 * 60 * 1000;
@@ -47,6 +50,15 @@ export class Harness {
         this.mem = new HarnessMemory(this.dir);
         this.died = false;
         this.shelteredNight = -1;
+        // The shared timing/movement models (action_manager, skills.js, models) need their stores attached; Voyager did
+        // this from its progress file. The harness keeps them in its own memory file.
+        for (const k of ['botApiDurations', 'callDurations', 'movement']) {
+            const v = this.mem.data[k];
+            if (!v || typeof v !== 'object' || Array.isArray(v)) this.mem.data[k] = {};
+        }
+        setBotApiDurationStore(this.mem.data.botApiDurations);
+        setCallDurationStore(this.mem.data.callDurations);
+        setMovementStore(this.mem.data.movement);
         if (!globalThis.__voyagerGuard) {
             globalThis.__voyagerGuard = true;
             process.on('uncaughtException', (e) => this.agent.fatal('UNCAUGHT EXCEPTION', e));
