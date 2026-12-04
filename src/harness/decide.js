@@ -36,6 +36,7 @@ export function stepEffect(step) {
         case 'tossJunk': return 'drop junk to free inventory slots';
         case 'equip': return `wear/hold ${step.item}`;
         case 'leaveDim': return `leave dimension ${step.target}`;
+        case 'surface': return 'swim up for air and get onto dry land';
         default: return step.action;
     }
 }
@@ -118,6 +119,17 @@ export function buildOptions(h, state, hint, { stepLabel, stepTarget }) {
 
 const fmt = (n) => (typeof n === 'number' ? Math.round(n * 10) / 10 : n);
 
+// Tell the model when an option already failed recently near here (the 21 failed LLM choices on 4 Dec were mostly the
+// same option retried after "no open lava source within 5" / "no water source" with nothing changed).
+export function lastFailNote(o, recent = [], state = {}) {
+    const now = Date.now();
+    const fails = recent.filter(r => r.label === o.label && r.verdict === 'FALSE' && (!r.t || now - r.t < 10 * 60000)
+        && (!r.pos || !state.pos || !state.pos.distanceTo || state.pos.distanceTo(r.pos) < 24));
+    if (!fails.length) return '';
+    const r = fails[fails.length - 1];
+    return ` [FAILED ${fails.length}x near here in last 10 min${r.detail ? ': ' + r.detail : ''}]`;
+}
+
 export function buildPrompt(h, state, options, { recent = [], goalLine = '' } = {}) {
     const p = state.pos || { x: 0, y: 0, z: 0 };
     const inv = Object.entries(state.inv || {}).filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1]).map(([k, n]) => `${k} ${n}`).join(', ');
@@ -127,15 +139,15 @@ export function buildPrompt(h, state, options, { recent = [], goalLine = '' } = 
     const next = LADDER.filter(e => !ladderDone(e, state)).slice(0, 4).map(entryKey).join(', ');
     const notes = ((h.mem.data && h.mem.data.notes) || []).slice(-5).map(n => `- ${n.text}`).join('\n');
     const lines = [
-        `STATE: dim ${state.dim}, pos ${Math.round(p.x)},${Math.round(p.y)},${Math.round(p.z)}, time ${state.time}${NIGHT(state.time) ? ' (night)' : ' (day)'}, health ${fmt(state.health)}/20, food ${state.food}/20, free slots ${state.emptySlots}`,
+        `STATE: dim ${state.dim}, pos ${Math.round(p.x)},${Math.round(p.y)},${Math.round(p.z)}, time ${state.time}${NIGHT(state.time) ? ' (night)' : ' (day)'}, health ${fmt(state.health)}/20, food ${state.food}/20, air ${state.oxygen ?? 20}/20${state.headInWater ? ' (HEAD UNDER WATER)' : ''}, free slots ${state.emptySlots}`,
         `INVENTORY: ${inv || 'empty'}`,
         `NEARBY BLOCKS: ${blocks || 'none'}`,
         `NEARBY MOBS: ${mobs || 'none'}`,
         `DRAGON LADDER: ${done}/${LADDER.length} done; next: ${next || 'nothing'}`,
         goalLine ? `CURRENT GOAL: ${goalLine}` : '',
-        `RECENT RESULTS:\n${recent.slice(-5).map(r => `- ${r.label}: ${r.verdict}${r.failure ? ' ' + r.failure : ''} (${r.secs}s, chosen by ${r.by})`).join('\n') || '- none yet'}`,
+        `RECENT RESULTS:\n${recent.slice(-5).map(r => `- ${r.label}: ${r.verdict}${r.failure ? ' ' + r.failure : ''} (${r.secs}s, chosen by ${r.by})${r.detail ? ' — ' + r.detail : ''}`).join('\n') || '- none yet'}`,
         notes ? `NOTES:\n${notes}` : '',
-        `LEGAL ACTIONS:\n${options.map(o => `${o.id}. ${o.hint ? '[hint] ' : ''}${o.label} — ${o.effect} (p=${o.p.toFixed(2)})`).join('\n')}`,
+        `LEGAL ACTIONS:\n${options.map(o => `${o.id}. ${o.hint ? '[hint] ' : ''}${o.label} — ${o.effect} (p=${o.p.toFixed(2)})${lastFailNote(o, recent, state)}`).join('\n')}`,
         'Reply with JSON only: {"id": <number>, "reason": "<one short line>"}',
     ].filter(Boolean);
     let text = lines.join('\n');

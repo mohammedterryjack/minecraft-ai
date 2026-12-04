@@ -4,7 +4,7 @@ import * as skills from '../agent/library/skills.js';
 import * as world from '../agent/library/world.js';
 import pf from 'mineflayer-pathfinder';
 
-export const TIMEOUT_MIN = { collect: 4, craft: 1.5, smelt: 4, find: 4, kill: 2.5, eat: 0.5, shelter: 9, retreat: 1, tossJunk: 1.5, relocate: 5, leaveDim: 0.5, equip: 0.5, fill: 2, pour: 2 };
+export const TIMEOUT_MIN = { collect: 4, craft: 1.5, smelt: 4, find: 4, kill: 2.5, eat: 0.5, shelter: 9, retreat: 1, tossJunk: 1.5, relocate: 5, leaveDim: 0.5, surface: 0.75, equip: 0.5, fill: 2, pour: 2 };
 
 // Ores live underground: a "find" for them digs down toward their band instead of walking the surface.
 const ORE_Y = { coal_ore: 40, iron_ore: 16, deepslate_iron_ore: 0, copper_ore: 40, gold_ore: -10, deepslate_gold_ore: -16, redstone_ore: -40, deepslate_redstone_ore: -50, diamond_ore: -54, deepslate_diamond_ore: -54, lapis_ore: 0, deepslate_lapis_ore: -20, deepslate_coal_ore: 0 };
@@ -313,6 +313,36 @@ export async function actEquip(bot, step) {
 // Leave a datapack dimension. abh:void (A Breach Happened) returns the player to the overworld on sneak
 // (advancement abh:void/leave: location in abh:void + is_sneaking). Unknown dims get the same attempt.
 const DIM_EXIT = { 'abh:void': 'sneak' };
+// Get out of the water: swim up until the head is in air, then walk to the nearest dry standing cell (solid below,
+// two air/non-water cells above) within 12 blocks.
+export function headUnderWater(bot) {
+    const b = bot.blockAt(bot.entity.position.offset(0, 1.62, 0));
+    return !!b && (b.name === 'water' || b.name === 'bubble_column' || !!(b.getProperties && b.getProperties().waterlogged));
+}
+export function nearestDryCell(bot, r = 12) {
+    const p = bot.entity.position.floored();
+    let best = null, bd = Infinity;
+    for (let dx = -r; dx <= r; dx++) for (let dz = -r; dz <= r; dz++) for (let dy = -3; dy <= 4; dy++) {
+        const c = p.offset(dx, dy, dz);
+        const below = bot.blockAt(c.offset(0, -1, 0)), feet = bot.blockAt(c), head = bot.blockAt(c.offset(0, 1, 0));
+        if (!below || !feet || !head) continue;
+        if (below.boundingBox !== 'block' || /water|lava|magma/.test(below.name)) continue;
+        if (feet.boundingBox !== 'empty' || head.boundingBox !== 'empty' || /water|lava/.test(feet.name + head.name)) continue;
+        const d = dx * dx + dz * dz + dy * dy;
+        if (d < bd) { bd = d; best = c; }
+    }
+    return best;
+}
+export async function actSurface(bot) {
+    const end = Date.now() + 8000;
+    try {
+        while (Date.now() < end && headUnderWater(bot) && !bot.interrupt_code) { bot.setControlState('jump', true); await sleepMs(150); }
+    } finally { bot.setControlState('jump', false); }
+    const dry = nearestDryCell(bot);
+    if (dry) await bounded(bot, skills.goToGoal(bot, new pf.goals.GoalBlock(dry.x, dry.y, dry.z)), 30000);
+    return { detail: `head ${headUnderWater(bot) ? 'still under water' : 'in air'}; ${dry ? 'went to dry cell ' + dry : 'no dry cell within 12'}` };
+}
+
 export async function actLeaveDim(bot, step) {
     const how = DIM_EXIT[step.target] || 'sneak';
     const dimNow = () => String(bot.game && bot.game.dimension || '').replace('minecraft:', '');
@@ -323,8 +353,17 @@ export async function actLeaveDim(bot, step) {
     return { detail: `${how} in ${step.target} -> now ${dimNow()}` };
 }
 
+// Solid roof cells straight above the bot (up to 64): >= 3 means a cave/underground, where exploreHop only manages
+// ~25 blocks a hop (live 4 Dec: six 'relocate 120' in a row moved 21-30 blocks at y 17-26).
+export function roofCount(bot, up = 64) {
+    const p = bot.entity.position.floored(); let n = 0;
+    for (let dy = 2; dy <= up; dy++) { const b = bot.blockAt(p.offset(0, dy, 0)); if (!b) break; if (b.boundingBox === 'block' && !/leaves|log/.test(b.name)) n++; }
+    return n;
+}
 export async function actRelocate(bot, step, mem) {
     const from = bot.entity.position.clone();
+    const dim = String(bot.game && bot.game.dimension || '').replace('minecraft:', '');
+    if (dim === 'overworld' && roofCount(bot) >= 3) { await bounded(bot, skills.goToSurface(bot), 90000).catch(() => false); }
     for (let i = 0; i < 3 && bot.entity.position.distanceTo(from) < (step.dist || 120); i++) {
         await exploreHop(bot, mem, Math.round((step.dist || 120) / 2)).catch(() => false);
         if (bot.interrupt_code) break;
@@ -349,4 +388,4 @@ export async function pickupUseful(bot, want = null) {
     return got;
 }
 
-export const ACTIONS = { find: actFind, collect: actCollect, craft: actCraft, smelt: actSmelt, kill: actKill, eat: actEat, shelter: actShelter, retreat: actRetreat, tossJunk: actTossJunk, relocate: actRelocate, equip: actEquip, fill: actFill, pour: actPour, leaveDim: actLeaveDim };
+export const ACTIONS = { find: actFind, collect: actCollect, craft: actCraft, smelt: actSmelt, kill: actKill, eat: actEat, shelter: actShelter, retreat: actRetreat, tossJunk: actTossJunk, relocate: actRelocate, equip: actEquip, fill: actFill, pour: actPour, leaveDim: actLeaveDim, surface: actSurface };

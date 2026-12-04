@@ -23,3 +23,11 @@ test('decide: model errors fall back to the hint and never throw', async () => {
     const r2 = await decide({ sendRequest: async () => '{"id": 2, "reason": "explore"}' }, h, st, opts, {});
     assert.equal(r2.by, 'llm'); assert.equal(r2.option.id, 2); assert.equal(r2.reason, 'explore');
 });
+
+test('fix235: options that failed recently near here are flagged with the reason', async () => {
+    const { lastFailNote } = await import('../src/harness/decide.js');
+    const recent = [{ label: 'pour water on lava for 1 obsidian', verdict: 'FALSE', t: Date.now(), detail: 'NO_TARGET: no open lava source within 5' }];
+    assert.match(lastFailNote({ label: 'pour water on lava for 1 obsidian' }, recent, {}), /FAILED 1x.*no open lava/);
+    assert.equal(lastFailNote({ label: 'relocate 120 blocks (explore)' }, recent, {}), '');
+    assert.equal(lastFailNote({ label: 'pour water on lava for 1 obsidian' }, [{ ...recent[0], t: Date.now() - 11 * 60000 }], {}), '');
+});
