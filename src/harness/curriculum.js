@@ -42,6 +42,8 @@ export function ladderDone(entry, state) {
     // 23:30: coal:8 came back as a goal after smelting). Once reached they stay done; tools/armour must be held.
     if ((entry.consumable || entry.count > 1) && state.everDone && state.everDone(entryKey(entry))) return true;
     if ((state.inv[entry.item] || 0) >= entry.count) return true;
+    // A filled bucket is still the bucket (water_bucket is carried for obsidian).
+    if (entry.item === 'bucket' && Object.keys(state.inv).some(k => /_bucket$/.test(k) && state.inv[k] > 0)) return true;
     if (entry.station && state.stationNear(entry.item)) return true;
     // A held better tool satisfies a lower tier (stone_pickaxe satisfies wooden_pickaxe).
     const m = /^(wooden|stone|iron|diamond)_(pickaxe|sword|axe|shovel)$/.exec(entry.item);

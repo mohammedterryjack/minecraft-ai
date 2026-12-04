@@ -15,6 +15,12 @@ function replaceInto(dst, src) {
 
 export function itemsHeld(inv, name) { return inv[name] || 0; }
 
+export const WORLD_OPS = [
+    { item: 'water_bucket', action: 'fill', uses: 'bucket', block: 'water' },
+    { item: 'lava_bucket', action: 'fill', uses: 'bucket', block: 'lava' },
+    { item: 'obsidian', action: 'pour', uses: 'water_bucket', block: 'lava' },
+];
+
 export class Planner {
     // ctx: { gd, present(block)->bool, known(block)->bool, entityNear(name)->bool, stationNear(name)->bool,
     //        edgeCost(kind, target)->number>=1 (learned 1/p), banned(kind,target)->bool }
@@ -45,6 +51,7 @@ export class Planner {
         const mine = this._mineOption(item, deficit, sim, st, depth); if (mine) options.push(mine);
         const smelt = this._smeltOption(item, deficit, sim, st, depth); if (smelt) options.push(smelt);
         const kill = this._killOption(item, deficit, sim, st, depth); if (kill) options.push(kill);
+        const wop = this._worldOption(item, deficit, sim, st, depth); if (wop) options.push(wop);
         if (options.length === 0) { if (!this.lastReason) this.lastReason = `no source for ${item}`; return null; }
         options.sort((a, b) => a.cost - b.cost);
         const best = options[0];
@@ -189,6 +196,40 @@ export class Planner {
             if (!best || cost < best.cost) best = { cost, steps, sim };
         }
         return best;
+    }
+
+    // World interactions that make an item from blocks in the world (vanilla mechanics, not recipes):
+    //  fill: an empty bucket on a fluid source -> filled bucket; pour: water on lava sources -> obsidian blocks, then mine.
+    _worldOption(item, deficit, sim0, stack, depth) {
+        const op = WORLD_OPS.find(o => o.item === item);
+        if (!op || this.ctx.banned(op.action, op.block)) return null;
+        const sim = { ...sim0 };
+        const steps = []; let cost = 0;
+        const t = this._need(op.uses, 1, sim, stack, depth + 1);
+        if (!t) return null;
+        replaceInto(sim, t.sim); steps.push(...t.steps); cost += t.cost;
+        if (!this.ctx.present(op.block)) {
+            if (this.ctx.banned('find', op.block)) return null;
+            cost += (this.ctx.known(op.block) ? 8 : 40) * this.ctx.edgeCost('find', op.block);
+            steps.push({ action: 'find', kind: 'block', target: op.block });
+        }
+        if (op.action === 'fill') {
+            const n = Math.min(deficit, 1);
+            cost += 3 * this.ctx.edgeCost('fill', op.block);
+            steps.push({ action: 'fill', block: op.block, item, count: n, uses: op.uses });
+            sim[op.uses] = (sim[op.uses] || 0) - 1; sim[item] = (sim[item] || 0) + n;
+            if (n < deficit) return null;   // one bucket per fill; more need more buckets (planned by the caller's count)
+            return { cost, steps, sim };
+        }
+        // pour: water stays usable (picked back up); each pour converts several lava sources; then mine them.
+        const tool = this._toolFor(item, sim, stack, depth);
+        if (!tool) return null;
+        replaceInto(sim, tool.sim); steps.push(...tool.steps); cost += tool.cost;
+        cost += 6 * this.ctx.edgeCost('pour', op.block) + 4 * deficit;
+        steps.push({ action: 'pour', block: op.block, item, uses: op.uses, count: deficit });
+        steps.push({ action: 'collect', block: item, item, count: deficit, tool: tool.tool });
+        sim[item] = (sim[item] || 0) + deficit;
+        return { cost, steps, sim };
     }
 
     _killOption(item, deficit, sim0, stack, depth) {

@@ -317,7 +317,7 @@ export class Harness {
         const t0 = Date.now();
         let detail = '';
         const run = await this.agent.actions.runAction(`harness:${label}`, async () => {
-            const r = await interruptible(bot, () => fn(bot, step, (step.action === 'find' || step.action === 'relocate') ? this.mem : this.gd));
+            const r = await interruptible(bot, () => fn(bot, step, ['find', 'relocate', 'fill', 'pour'].includes(step.action) ? this.mem : this.gd));
             detail = r && r.detail || '';
         }, { timeout: TIMEOUT_MIN[step.action] || 2 });
         const secs = (Date.now() - t0) / 1000;
@@ -355,7 +355,7 @@ export class Harness {
             if (n >= (v.verdict === 'UNKNOWN' ? 3 : 2)) {
                 // Two verified failures of the same step: ban that edge for 10 min so the planner routes around it.
                 const banKind = step.action === 'collect' ? 'collect' : step.action;
-                const banTarget = step.action === 'collect' ? step.block : (step.entity || step.item || step.target);
+                const banTarget = stepTarget(step);
                 this.bans.set(`${banKind}:${banTarget}`, Date.now() + BAN_MS);
                 this.consecutive.delete(sk);
                 const g = (this.goalFails.get(goal.key) || 0) + 1;
@@ -476,7 +476,7 @@ export function junkToToss(inv) {
     return best;
 }
 
-export function stepTarget(step) { return step.action === 'collect' ? step.block : (step.entity || step.item || step.target); }
+export function stepTarget(step) { return ['collect', 'fill', 'pour'].includes(step.action) ? step.block : (step.entity || step.item || step.target); }
 export function stepLabel(step) {
     switch (step.action) {
         case 'collect': return `collect ${step.count} ${step.item}${step.block !== step.item ? ' from ' + step.block : ''}`;
@@ -487,6 +487,8 @@ export function stepLabel(step) {
         case 'eat': return `eat ${step.item}`;
         case 'tossJunk': return step.items && step.items.length > 1 ? `toss ${step.items.map(i => `${i.count} ${i.item}`).join(', ')}` : `toss ${step.count} ${step.item}`;
         case 'equip': return `equip ${step.item}`;
+        case 'fill': return `fill ${step.uses || 'bucket'} with ${step.block}`;
+        case 'pour': return `pour water on lava for ${step.count} obsidian`;
         case 'relocate': return `relocate ${step.dist} blocks (${step.target})`;
         default: return `${step.action} ${step.target || ''}`.trim();
     }

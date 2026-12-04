@@ -4,7 +4,7 @@ import * as skills from '../agent/library/skills.js';
 import * as world from '../agent/library/world.js';
 import pf from 'mineflayer-pathfinder';
 
-export const TIMEOUT_MIN = { collect: 4, craft: 1.5, smelt: 4, find: 4, kill: 2.5, eat: 0.5, shelter: 9, retreat: 1, tossJunk: 1.5, relocate: 5, equip: 0.5 };
+export const TIMEOUT_MIN = { collect: 4, craft: 1.5, smelt: 4, find: 4, kill: 2.5, eat: 0.5, shelter: 9, retreat: 1, tossJunk: 1.5, relocate: 5, equip: 0.5, fill: 2, pour: 2 };
 
 // Ores live underground: a "find" for them digs down toward their band instead of walking the surface.
 const ORE_Y = { coal_ore: 40, iron_ore: 16, deepslate_iron_ore: 0, copper_ore: 40, gold_ore: -10, deepslate_gold_ore: -16, redstone_ore: -40, deepslate_redstone_ore: -50, diamond_ore: -54, deepslate_diamond_ore: -54, lapis_ore: 0, deepslate_lapis_ore: -20, deepslate_coal_ore: 0 };
@@ -159,6 +159,57 @@ async function walkAway(bot, dist) {
     return skills.goToGoal(bot, new pf.goals.GoalNearXZ(x, z, 3));
 }
 
+// ---- fluids: fill a bucket at a source; pour water on lava sources (-> obsidian) ----
+const sleepMs = (ms) => new Promise(r => setTimeout(r, ms));
+function fluidSources(bot, name, r = 5) {
+    const def = bot.registry.blocksByName[name]; if (!def) return [];
+    return bot.findBlocks({ matching: def.id, maxDistance: r, count: 40 })
+        .map(p => bot.blockAt(p)).filter(b => b && b.metadata === 0)
+        .sort((a, b) => a.position.distanceTo(bot.entity.position) - b.position.distanceTo(bot.entity.position));
+}
+async function approachFluid(bot, name, mem) {
+    const m = await scanNearby(bot, { r: 24, dy: 12 });
+    const v = m.get(name);
+    const p = v ? v.pos : (mem && mem.knownBlock(name, bot.entity.position, 256, dimOf(bot)));
+    if (!p) return false;
+    // stand 2-3 blocks off (the pathfinder never paths through lava)
+    await bounded(bot, skills.goToGoal(bot, new pf.goals.GoalNear(p.x, p.y, p.z, 3)), 60000);
+    return true;
+}
+async function useBucketOn(bot, bucketName, target, aimTop = true) {
+    const it = bot.inventory.items().find(i => i.name === bucketName);
+    if (!it) return false;
+    await bot.equip(it, 'hand');
+    await bot.lookAt(target.position.offset(0.5, aimTop ? 1 : 0.5, 0.5), true);
+    bot.activateItem();
+    await sleepMs(600);
+    return true;
+}
+
+export async function actFill(bot, step, mem) {
+    if (!(await approachFluid(bot, step.block, mem))) return { detail: `NO_TARGET: no ${step.block} known` };
+    const src = fluidSources(bot, step.block, 5)[0];
+    if (!src) return { detail: `NO_TARGET: no ${step.block} source within 5` };
+    await useBucketOn(bot, step.uses || 'bucket', src, false);
+    return { detail: `fill ${step.uses} at ${step.block} ${src.position}` };
+}
+
+// Pour water onto a lava source: the water converts the lava sources it reaches into obsidian; then take the water back.
+export async function actPour(bot, step, mem) {
+    if (!(await approachFluid(bot, 'lava', mem))) return { detail: 'NO_TARGET: no lava known' };
+    const lava = fluidSources(bot, 'lava', 5).filter(b => { const up = bot.blockAt(b.position.offset(0, 1, 0)); return up && (up.name === 'air' || up.name === 'cave_air'); });
+    if (!lava.length) return { detail: 'NO_TARGET: no open lava source within 5' };
+    const target = lava[0];
+    if (!(await useBucketOn(bot, 'water_bucket', target, true))) return { detail: 'MISSING_INGREDIENT: no water_bucket' };
+    await sleepMs(2500);   // let the water flow and convert
+    // take the water back (bucket on the water source we placed)
+    const water = fluidSources(bot, 'water', 5)[0];
+    if (water) await useBucketOn(bot, 'bucket', water, false).catch(() => false);
+    await sleepMs(500);
+    const obs = bot.findBlocks({ matching: bot.registry.blocksByName.obsidian.id, maxDistance: 6, count: 20 }).length;
+    return { detail: `poured water on lava at ${target.position}; ${obs} obsidian within 6` };
+}
+
 export async function actEquip(bot, step) {
     const ok = await skills.equip(bot, step.item);
     return { detail: `equip(${step.item}) -> ${ok}` };
@@ -190,4 +241,4 @@ export async function pickupUseful(bot, want = null) {
     return got;
 }
 
-export const ACTIONS = { find: actFind, collect: actCollect, craft: actCraft, smelt: actSmelt, kill: actKill, eat: actEat, shelter: actShelter, retreat: actRetreat, tossJunk: actTossJunk, relocate: actRelocate, equip: actEquip };
+export const ACTIONS = { find: actFind, collect: actCollect, craft: actCraft, smelt: actSmelt, kill: actKill, eat: actEat, shelter: actShelter, retreat: actRetreat, tossJunk: actTossJunk, relocate: actRelocate, equip: actEquip, fill: actFill, pour: actPour };
