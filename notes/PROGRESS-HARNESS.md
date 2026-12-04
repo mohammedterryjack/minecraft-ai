@@ -98,3 +98,4 @@ RESUME: cd ~/MinecraftBot/mc-helper; deploy = PR via cursor-github, pull in ~/Mi
 ## 2026-12-04 02:00 GMT — #227 live; fix228: special inputs
 - #227 deployed 01:55 GMT: first live LLM decision "shelter night — Night is dangerous with low health..." (2.9 s, = hint).
 - fix228: obsidian:10 stayed "done" (consumable) with 9 held, so build_nether_portal failed "have 9" and parked. SPECIAL_NEEDS (portal: obsidian 10 + flint_and_steel; stronghold/end portal: ender_eye) re-open the missing input as the goal before the special; the LLM option list does the same.
+- Also: unstuck treated the harness shelter step (waiting in place) as stuck and cut it every ~22 s (5x live 01:56-02:00); harness:shelter now gets the same 600 s as night_shelter.
