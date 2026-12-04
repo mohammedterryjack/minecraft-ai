@@ -40,7 +40,8 @@ test('harness ladder: specials in order to the dragon; consumables stay done; di
 test('harness special predicates read memory, not text', () => {
     const mem = { data: { visited: { the_nether: 'x' } }, knownBlock: () => null };
     assert.ok(SPECIAL_DONE.enter_nether({}, mem));
-    assert.ok(SPECIAL_DONE.build_nether_portal({}, mem));
+    assert.ok(!SPECIAL_DONE.build_nether_portal({}, mem), 'visited alone is not a usable portal (live 00:32)');
+    assert.ok(SPECIAL_DONE.build_nether_portal({}, { data: {}, knownBlock: (n, f, d, dim) => (n === 'nether_portal' && dim === 'overworld' ? { x: 1 } : null) }));
     assert.ok(!SPECIAL_DONE.kill_ender_dragon({}, mem));
     assert.ok(SPECIAL_DONE.activate_end_portal({ dim: 'the_end' }, { data: {} }));
 });
@@ -61,4 +62,13 @@ test('harness ladder: a parked entry blocks every later special (no enter_nether
     // independent items after a parked item are still allowed before the next special
     const st2 = { inv: { ...all, flint_and_steel: 0 }, stationNear: () => true, everDone: () => false, specialDone: () => false };
     assert.equal(nextLadderGoal(st2, k => k === 'obsidian:10').item, 'flint_and_steel');
+});
+
+test('harness collect: portal frame cells are excluded from obsidian mining', async () => {
+    const { portalFrameCells } = await import('../src/harness/actions.js');
+    const Vec3 = (await import('vec3')).default;
+    const bot = { registry: { blocksByName: { nether_portal: { id: 1 }, end_portal: { id: 2 } } }, findBlocks: () => [new Vec3(0, 65, 0)] };
+    const ex = portalFrameCells(bot, 'obsidian');
+    assert.ok(ex.some(p => p.equals(new Vec3(0, 64, 0))) && ex.some(p => p.equals(new Vec3(1, 65, 0))));
+    assert.equal(portalFrameCells(bot, 'stone'), null);
 });

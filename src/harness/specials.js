@@ -34,8 +34,11 @@ export async function buildNetherPortal(bot, mem) {
     const o = bot.entity.position.floored().offset(2, 0, 0);
     const L = portalLayout(o);
     for (const p of L.interior) { const b = bot.blockAt(p); if (b && b.name !== 'air') await skills.breakBlockAt(bot, p.x, p.y, p.z); if (bot.interrupt_code) return { detail: 'interrupted' }; }
-    for (const p of L.corners) { await placeAt(bot, fill, p); if (bot.interrupt_code) return { detail: 'interrupted' }; }
-    for (const p of [...L.obs].sort((a, b) => a.y - b.y)) { await placeAt(bot, 'obsidian', p); if (bot.interrupt_code) return { detail: 'interrupted' }; }
+    // Bottom-up so every block has a support or neighbour to place against (a top corner placed first would float).
+    const plan = [...L.corners.map(p => ({ p, name: fill })), ...L.obs.map(p => ({ p, name: 'obsidian' }))].sort((a, b) => a.p.y - b.p.y);
+    for (const { p, name } of plan) { await placeAt(bot, name, p); if (bot.interrupt_code) return { detail: 'interrupted' }; }
+    const missing = L.obs.filter(p => { const b = bot.blockAt(p); return !b || b.name !== 'obsidian'; });
+    if (missing.length) return { detail: `frame incomplete: ${missing.length} obsidian missing` };
     const fs = bot.inventory.items().find(i => i.name === 'flint_and_steel');
     await bot.equip(fs, 'hand');
     const base = bot.blockAt(L.light);
@@ -59,12 +62,21 @@ export async function usePortal(bot, mem, blockName = 'nether_portal') {
     const m = await scanNearby(bot, { r: 24, dy: 12 });
     if (m.has(blockName)) target = m.get(blockName).pos;
     if (!target && mem.data.portals && mem.data.portals[from]) { const q = mem.data.portals[from]; target = new Vec3(q.x, q.y, q.z); }
+    if (!target && mem.knownBlock) { const q = mem.knownBlock(blockName, bot.entity.position, 100000, from); if (q) target = new Vec3(q.x, q.y, q.z); }
     if (!target) return { detail: `no ${blockName} known in ${from}` };
     await skills.goToPosition(bot, target.x + 0.5, target.y, target.z + 0.5, 0);
+    // Arrived but no portal block here any more (broken): forget it, so the ladder rebuilds instead of retrying.
+    const here = bot.blockAt(target);
+    if (dimOf(bot) === from && here && here.name !== blockName && bot.entity.position.distanceTo(target) < 4) {
+        if (mem.data.portals) delete mem.data.portals[from];
+        if (mem.forgetBlockNear) mem.forgetBlockNear(blockName, target, 6);
+        return { detail: `${blockName} at ${target} is gone; forgotten` };
+    }
     for (let i = 0; i < 20 && dimOf(bot) === from; i++) { await sleep(1000); if (bot.interrupt_code) break; }
     const to = dimOf(bot);
     if (to !== from) {
         mem.data.portals = mem.data.portals || {};
+        mem.data.portals[from] = { x: Math.floor(target.x), y: Math.floor(target.y), z: Math.floor(target.z) };   // the way back
         mem.data.portals[to] = { x: Math.floor(bot.entity.position.x), y: Math.floor(bot.entity.position.y), z: Math.floor(bot.entity.position.z) };
         mem.data.visited = mem.data.visited || {}; mem.data.visited[to] = new Date().toISOString();
         return { detail: `entered ${to}` };
@@ -162,7 +174,9 @@ export async function fightDragon(bot) {
 
 // Completion predicates (VERIFY for specials), over the harness snapshot + memory.
 export const SPECIAL_DONE = {
-    build_nether_portal: (s, mem) => !!(mem.data.portals && mem.data.portals.overworld) || !!(mem.data.visited && mem.data.visited.the_nether),
+    // A usable overworld portal is known (built, or found). Having visited the nether is not enough: the portal used
+    // may have been broken since (live 00:32).
+    build_nether_portal: (s, mem) => !!(mem.data.portals && mem.data.portals.overworld) || !!(mem.knownBlock && mem.knownBlock('nether_portal', null, 1e9, 'overworld')),
     enter_nether: (s, mem) => !!(mem.data.visited && mem.data.visited.the_nether),
     locate_stronghold: (s, mem) => !!mem.knownBlock('end_portal_frame', s.pos, 100000, 'overworld') || s.dim === 'the_end',
     activate_end_portal: (s, mem) => s.dim === 'the_end' || !!(mem.data.visited && mem.data.visited.the_end),
