@@ -76,3 +76,9 @@ RESUME: cd ~/MinecraftBot/mc-helper; deploy = PR via cursor-github, pull in ~/Mi
 - Mo saw icefox walking on air. Cause: the 'A Breach Happened' datapack moved it into dimension abh:void (noise default_block = minecraft:barrier, floor at y 32; barriers are invisible, so it looks like air in game and in Bot View). The datapack also sets adventure mode and interaction range -1e6 there, so nothing can be mined/placed: every find/collect failed and goals parked ("no route from abh:void").
 - Not flight: no creative/fly ability, no fly kicks in the server log (only 2x "moved wrongly" 00:04 and 1x "moved too quickly" 00:39 GMT, normal corrections).
 - Fix: survivalStep's first rule leaves any non-vanilla dimension (leaveDim step: sneak; abh:void/leave advancement = in abh:void + sneaking), verified by dimension change.
+
+## 2026-12-04 01:50 GMT — fix225: lava deaths (generic)
+- 3 deaths "tried to swim in lava" (3-4 Dec): two while mining obsidian at lava lakes, one in the nether at 00:23 GMT (magma cubes + knockback; self_preservation's moveAway(5) from inside lava found "no traversable route" and the bot burned at health 9 -> 0).
+- Escape: self_preservation remembers the last safe standing cell (on solid non-hot ground, no lava/fire at feet/head) and, in lava without a water bucket, faces it and sprint-jump-swims for up to 4 s, then paths there. Replaces the random moveAway.
+- Prevention: harness collect never mines a target with lava above or beside it (same rule as pathfinder dontCreateFlow, which only guarded path digging).
+- Risk: obsidian made by pouring water may still have lava beside it and be skipped; the plan then re-pours or picks other obsidian.

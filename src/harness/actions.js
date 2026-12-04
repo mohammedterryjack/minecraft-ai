@@ -96,6 +96,22 @@ export function portalFrameCells(bot, blockName) {
     return out;
 }
 
+// fix225: never mine a block with lava above or beside it: breaking it lets lava flow onto the bot (3 lava deaths
+// 3-4 Dec, two while mining obsidian at lava lakes). Same rule as pathfinder's dontCreateFlow, for collect targets.
+export function lavaSideCells(bot, blockName) {
+    if (!bot.findBlocks || !bot.registry || !bot.blockAt) return [];
+    const b = bot.registry.blocksByName[blockName];
+    if (!b) return [];
+    const out = [];
+    for (const p of bot.findBlocks({ matching: b.id, maxDistance: 32, count: 128 })) {
+        for (const [dx, dy, dz] of [[0,1,0],[1,0,0],[-1,0,0],[0,0,1],[0,0,-1]]) {
+            const n = bot.blockAt(p.offset(dx, dy, dz));
+            if (n && (n.name === 'lava' || n.name === 'flowing_lava')) { out.push(p); break; }
+        }
+    }
+    return out;
+}
+
 export async function actCollect(bot, step, gd) {
     // A chance drop (gravel -> flint) is collected by digging the block itself, enough times to expect the count.
     // Always the block the planner chose (exact variant, e.g. deepslate_coal_ore), never the item name.
@@ -115,7 +131,8 @@ export async function actCollect(bot, step, gd) {
     let n = step.chance ? Math.ceil(step.count / step.chance) + 1 : step.count;
     if (/_log$/.test(step.item)) n = Math.max(n, 3);   // logs: collect a few at once (each tree trip is costly)
     if (step.item === 'cobblestone') n = Math.max(n, 3);
-    const ok = await skills.collectBlock(bot, target, Math.min(n, 16), portalFrameCells(bot, target));
+    const exclude = [...(portalFrameCells(bot, target) || []), ...lavaSideCells(bot, target)];
+    const ok = await skills.collectBlock(bot, target, Math.min(n, 16), exclude.length ? exclude : null);
     await pickupUseful(bot, step.item).catch(() => {});
     return { detail: `collectBlock(${target}, ${Math.min(n, 16)}) -> ${ok}` };
 }
