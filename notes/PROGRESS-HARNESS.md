@@ -123,3 +123,28 @@ RESUME: cd ~/MinecraftBot/mc-helper; deploy = PR via cursor-github, pull in ~/Mi
 ## 2026-12-04 03:40 GMT — #233 verified live; fix234: approach lava the pour step accepts
 - #233 deployed 03:26: "fill bucket with water: TRUE ... filled water_bucket at (4, 62, 55)" (root cause of NO_EFFECT: fix231 aimed at y+1, above the water surface; the server's fluid raycast missed).
 - Then pour failed "no open lava source within 5" x2: approachFluid walked to lava that pour's filter (open above, not lava below) rejected. Both now use pourable().
+
+## fix235 (#235, deployed 03:58 GMT 4 Dec) — drowning root cause, LLM informedness
+- Root cause: harness steps chosen during the 1-2 s LLM call started via runAction and interrupted mode:self_preservation
+  while it was surfacing ("harness:fill bucket trying to interrupt mode:self_preservation", then drowned). step() now skips
+  the chosen step if a mode took over while deciding.
+- State has oxygen + headInWater (prompt: "air N/20 (HEAD UNDER WATER)"); survival reflex: head under water and air<16 ->
+  surface (swim up, walk to nearest dry cell); surface/retreat are reflexes (no LLM call).
+- LEGAL ACTIONS flag options that FAILED near here in the last 10 min with the reason (most of the 21 failed LLM choices were
+  pour/fill retried after NO_TARGET); RECENT RESULTS include the detail.
+- relocate from underground goes to the surface first (six relocates moved only 21-30 blocks at y 17-26).
+
+## fix236 (#236, hotfix 04:05 GMT) — node_modules symlink incident
+- #235 was committed with `git add -A` and included mc-helper's node_modules symlink (.gitignore "node_modules/" does not
+  match a symlink). Pulling it deleted the deploy tree's real node_modules: icefox down ~03:58-04:18 (ERR_MODULE_NOT_FOUND yargs).
+- Fix: untrack + ignore "node_modules"; `npm ci` in ~/MinecraftBot/mindcraft from the lockfile (gl's build needs `python`
+  on PATH: wrapper /tmp/pyshim/python -> exec /usr/bin/python3). minecraft-data now 3.119.0 (26.1 OK).
+- Rule: stage files by name in mc-helper; never `git add -A`.
+
+## fix237 — deaths: what was lost, recover drops
+- Ladder already reads tools/armour from the real inventory (only consumables/materials stay done); confirmed live: after
+  losing the iron/diamond pickaxe the goal went back to iron_pickaxe.
+- On death the harness records pos/dim/last-alive inventory (mem.data.lastDeath, lava flag). State gets `death`
+  {ago, dist, lost, dropsLikely}; prompt line "LAST DEATH: ... lost: ...".
+- New action `recover` (offered while drops likely survive: <280 s, not lava, same dim, <=160 blocks): walk back and pick up
+  non-junk drops; verified by any inventory gain.

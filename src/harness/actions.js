@@ -4,7 +4,7 @@ import * as skills from '../agent/library/skills.js';
 import * as world from '../agent/library/world.js';
 import pf from 'mineflayer-pathfinder';
 
-export const TIMEOUT_MIN = { collect: 4, craft: 1.5, smelt: 4, find: 4, kill: 2.5, eat: 0.5, shelter: 9, retreat: 1, tossJunk: 1.5, relocate: 5, leaveDim: 0.5, surface: 0.75, equip: 0.5, fill: 2, pour: 2 };
+export const TIMEOUT_MIN = { collect: 4, craft: 1.5, smelt: 4, find: 4, kill: 2.5, eat: 0.5, shelter: 9, retreat: 1, tossJunk: 1.5, relocate: 5, leaveDim: 0.5, surface: 0.75, recover: 2, equip: 0.5, fill: 2, pour: 2 };
 
 // Ores live underground: a "find" for them digs down toward their band instead of walking the surface.
 const ORE_Y = { coal_ore: 40, iron_ore: 16, deepslate_iron_ore: 0, copper_ore: 40, gold_ore: -10, deepslate_gold_ore: -16, redstone_ore: -40, deepslate_redstone_ore: -50, diamond_ore: -54, deepslate_diamond_ore: -54, lapis_ore: 0, deepslate_lapis_ore: -20, deepslate_coal_ore: 0 };
@@ -343,6 +343,16 @@ export async function actSurface(bot) {
     return { detail: `head ${headUnderWater(bot) ? 'still under water' : 'in air'}; ${dry ? 'went to dry cell ' + dry : 'no dry cell within 12'}` };
 }
 
+// Walk back to the death point and pick up the dropped items still lying there (they despawn 5 min after death).
+export async function actRecover(bot, step) {
+    const p = step.pos;
+    if (!p) return { detail: 'NO_TARGET: no death point' };
+    await bounded(bot, skills.goToGoal(bot, new pf.goals.GoalNear(p.x, p.y, p.z, 2)), 100000);
+    const q = bot.entity.position, d = Math.round(Math.hypot(q.x - p.x, q.y - p.y, q.z - p.z));
+    const got = d <= 6 ? await pickupUseful(bot, null) : 0;
+    return { detail: `${d <= 6 ? 'at' : 'NO_PATH: stopped ' + d + ' blocks from'} death point; picked up ${got} stacks` };
+}
+
 export async function actLeaveDim(bot, step) {
     const how = DIM_EXIT[step.target] || 'sneak';
     const dimNow = () => String(bot.game && bot.game.dimension || '').replace('minecraft:', '');
@@ -388,4 +398,4 @@ export async function pickupUseful(bot, want = null) {
     return got;
 }
 
-export const ACTIONS = { find: actFind, collect: actCollect, craft: actCraft, smelt: actSmelt, kill: actKill, eat: actEat, shelter: actShelter, retreat: actRetreat, tossJunk: actTossJunk, relocate: actRelocate, equip: actEquip, fill: actFill, pour: actPour, leaveDim: actLeaveDim, surface: actSurface };
+export const ACTIONS = { find: actFind, collect: actCollect, craft: actCraft, smelt: actSmelt, kill: actKill, eat: actEat, shelter: actShelter, retreat: actRetreat, tossJunk: actTossJunk, relocate: actRelocate, equip: actEquip, fill: actFill, pour: actPour, leaveDim: actLeaveDim, surface: actSurface, recover: actRecover };

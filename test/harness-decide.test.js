@@ -31,3 +31,20 @@ test('fix235: options that failed recently near here are flagged with the reason
     assert.equal(lastFailNote({ label: 'relocate 120 blocks (explore)' }, recent, {}), '');
     assert.equal(lastFailNote({ label: 'pour water on lava for 1 obsidian' }, [{ ...recent[0], t: Date.now() - 11 * 60000 }], {}), '');
 });
+
+test('fix237: death info lists what was lost from the last inventory seen alive; prompt says it; recover offered while drops last', async () => {
+    const { deathInfo } = await import('../src/harness/harness.js');
+    const { deathLine, buildOptions } = await import('../src/harness/decide.js');
+    const now = Date.now();
+    const d = { t: now - 60000, pos: { x: 10, y: 64, z: 10 }, dim: 'overworld', inv: { diamond_pickaxe: 1, cobblestone: 40, obsidian: 9 }, lava: false };
+    const st = { inv: { obsidian: 9 }, pos: { x: 20, y: 64, z: 10 }, dim: 'overworld' };
+    const dt = deathInfo(d, st, now);
+    assert.deepEqual(dt.lost, { diamond_pickaxe: 1, cobblestone: 40 });
+    assert.equal(dt.dist, 10); assert.equal(dt.dropsLikely, true);
+    assert.match(deathLine(dt), /lost: diamond_pickaxe 1, cobblestone 40/);
+    assert.equal(deathInfo({ ...d, lava: true }, st, now).dropsLikely, false);
+    assert.equal(deathInfo({ ...d, t: now - 20 * 60000 }, st, now), null);
+    const h = { planner: () => ({ plan: () => ({ ok: false, steps: [] }) }), mem: { successRate: () => 0.5 }, parked: () => false };
+    const { stepLabel } = await import("../src/harness/harness.js"); const opts = buildOptions(h, { ...st, death: dt, blocks: new Map(), specialDone: () => false, stationNear: () => false, everDone: () => false }, null, { stepLabel, stepTarget: (s) => s.item || s.target });
+    assert.ok(opts.some(o => o.step && o.step.action === 'recover'), JSON.stringify(opts.map(o => o.label)));
+});

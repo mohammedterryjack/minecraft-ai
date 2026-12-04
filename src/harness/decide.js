@@ -37,6 +37,7 @@ export function stepEffect(step) {
         case 'equip': return `wear/hold ${step.item}`;
         case 'leaveDim': return `leave dimension ${step.target}`;
         case 'surface': return 'swim up for air and get onto dry land';
+        case 'recover': return 'walk back to where you died and pick up the dropped items (they vanish ~5 min after death)';
         default: return step.action;
     }
 }
@@ -113,6 +114,8 @@ export function buildOptions(h, state, hint, { stepLabel, stepTarget }) {
         if (out.length >= MAX_OPTIONS - 1) break;
         if (/_log$/.test(name) && v.d2 <= 24 * 24) { add(stepOpt({ action: 'collect', block: name, item: name, count: 4 }, `${name}:4`)); break; }
     }
+    const dt = state.death;
+    if (dt && dt.dropsLikely && dt.dist != null && dt.dist <= 160 && Object.keys(dt.lost).length) add(stepOpt({ action: 'recover', pos: dt.pos, target: 'death' }, 'recover'));
     add(stepOpt({ action: 'relocate', dist: 120, target: 'explore' }, 'explore'));
     return out;
 }
@@ -130,6 +133,12 @@ export function lastFailNote(o, recent = [], state = {}) {
     return ` [FAILED ${fails.length}x near here in last 10 min${r.detail ? ': ' + r.detail : ''}]`;
 }
 
+export function deathLine(dt) {
+    if (!dt) return '';
+    const lost = Object.entries(dt.lost || {}).map(([k, n]) => `${k} ${n}`).join(', ') || 'nothing';
+    return `LAST DEATH: ${Math.round(dt.ago / 60)} min ago at ${dt.pos.x},${dt.pos.y},${dt.pos.z} (${dt.dim}${dt.dist != null ? `, ${dt.dist} blocks away` : ''})${dt.lava ? ' in lava (drops burned)' : ''}; lost: ${lost}. Lost tools/armour must be re-made (the ladder re-opens them)${dt.dropsLikely ? '; drops may still be there' : ''}.`;
+}
+
 export function buildPrompt(h, state, options, { recent = [], goalLine = '' } = {}) {
     const p = state.pos || { x: 0, y: 0, z: 0 };
     const inv = Object.entries(state.inv || {}).filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1]).map(([k, n]) => `${k} ${n}`).join(', ');
@@ -143,6 +152,7 @@ export function buildPrompt(h, state, options, { recent = [], goalLine = '' } = 
         `INVENTORY: ${inv || 'empty'}`,
         `NEARBY BLOCKS: ${blocks || 'none'}`,
         `NEARBY MOBS: ${mobs || 'none'}`,
+        deathLine(state.death),
         `DRAGON LADDER: ${done}/${LADDER.length} done; next: ${next || 'nothing'}`,
         goalLine ? `CURRENT GOAL: ${goalLine}` : '',
         `RECENT RESULTS:\n${recent.slice(-5).map(r => `- ${r.label}: ${r.verdict}${r.failure ? ' ' + r.failure : ''} (${r.secs}s, chosen by ${r.by})${r.detail ? ' — ' + r.detail : ''}`).join('\n') || '- none yet'}`,
