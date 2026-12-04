@@ -242,6 +242,14 @@ export class Harness {
         if (state.health <= 12 && state.food < 18) {
             const edible = this._bestFood(state.inv, state.food);
             if (edible) return { step: { action: 'eat', item: edible, target: edible }, why: `health ${state.health}, food ${state.food}/20: eat to regenerate` };
+            // Badly hurt with nothing to eat: health cannot come back until food >= 18, so getting food comes first
+            // (live 02:05: health 3.3, food 15, only raw kelp; the ladder kept going for obsidian).
+            if (state.health <= 8) {
+                const animal = FOOD_ANIMALS.find(a => state.entityNear(a) && !this._banned('kill', a));
+                if (animal) return { step: { action: 'kill', entity: animal, item: FOOD_OF[animal], count: 1 }, why: `health ${state.health}, no food: ${animal} in sight` };
+                const g = this._foodGoal(state);
+                if (g) return { goal: g, why: `health ${state.health}, food ${state.food}/20, no food held: get food to regenerate` };
+            }
         }
         if (state.food <= 14) {
             const edible = this._bestFood(state.inv, state.food);

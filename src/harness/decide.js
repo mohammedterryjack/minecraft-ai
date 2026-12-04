@@ -70,6 +70,13 @@ export function buildOptions(h, state, hint, { stepLabel, stepTarget }) {
     // Survival choices, always offered when they make sense.
     const edible = h._bestFood ? h._bestFood(state.inv, state.food) : null;
     if (edible && state.food < 20) add(stepOpt({ action: 'eat', item: edible, target: edible }, 'survive:eat'));
+    else if (!edible && state.food < 18 && h._foodGoal) {
+        // Nothing to eat: offer the first step toward food (health only regenerates at food >= 18).
+        try {
+            const g = h._foodGoal(state);
+            if (g) { const r = h.planner(state).plan({ item: g.item, count: g.count }, state.inv); if (r.ok && r.steps.length) add({ ...stepOpt(r.steps[0], g.key), effect: `${stepEffect(r.steps[0])} (toward food: ${g.item})` }); }
+        } catch (err) { /* no food option */ }
+    }
     if (state.gearNext) add(stepOpt({ action: 'equip', item: state.gearNext, target: state.gearNext }, 'survive:equip'));
     if (state.dim === 'overworld' && NIGHT(state.time)) add(stepOpt({ action: 'shelter', target: 'night' }, 'survive:shelter'));
 
@@ -105,7 +112,7 @@ export function buildOptions(h, state, hint, { stepLabel, stepTarget }) {
         if (out.length >= MAX_OPTIONS - 1) break;
         if (/_log$/.test(name) && v.d2 <= 24 * 24) { add(stepOpt({ action: 'collect', block: name, item: name, count: 4 }, `${name}:4`)); break; }
     }
-    add(stepOpt({ action: 'relocate', dist: 120 }, 'explore'));
+    add(stepOpt({ action: 'relocate', dist: 120, target: 'explore' }, 'explore'));
     return out;
 }
 

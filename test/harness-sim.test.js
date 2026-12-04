@@ -273,3 +273,10 @@ test('harness llm: a model that always takes the hint still climbs the ladder', 
     assert.ok(n, 'stone pickaxe reached with LLM decisions');
     assert.ok(s.h.mem.data.llm.llm >= n);
 });
+
+test('fix229: badly hurt with no food -> food comes before the ladder', { timeout: 30000 }, async () => {
+    const s = sim();
+    s.bot.health = 3; s.bot.food = 15;
+    await s.h.step();
+    assert.ok(s.inv.beef > 0, `hunted the cow in sight: ${JSON.stringify(s.inv)}`);
+});
