@@ -25,3 +25,10 @@ test('fix239: no site inside solid rock; frame cells of the site are excluded fr
     setPortalSite(null);
     assert.deepEqual(portalSiteCells(), []);
 });
+
+test('fix240: obsidian already in the frame counts toward the portal need', async () => {
+    const { unmetNeed } = await import('../src/harness/curriculum.js');
+    assert.deepEqual(unmetNeed('build_nether_portal', { inv: { obsidian: 0, flint_and_steel: 1 }, framePlaced: 9 }), { item: 'obsidian', count: 1 });
+    assert.equal(unmetNeed('build_nether_portal', { inv: { obsidian: 1, flint_and_steel: 1 }, framePlaced: 9 }), null);
+    assert.deepEqual(unmetNeed('build_nether_portal', { inv: { obsidian: 9, flint_and_steel: 1 } }), { item: 'obsidian', count: 10 });
+});

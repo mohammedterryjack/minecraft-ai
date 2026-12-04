@@ -29,6 +29,11 @@ async function placeAt(bot, name, p) {
 // by collect (live 04:55: a failed build placed 2-3 obsidian, then "collect 1 obsidian" dug them out again, loop).
 let SITE = null;
 export function setPortalSite(site) { SITE = site && typeof site.x === 'number' ? site : null; }
+// Obsidian already placed in the frame in progress (counts toward the 10 the portal needs).
+export function framePlaced(bot) {
+    if (!SITE || !bot || !bot.blockAt) return 0;
+    return portalLayout(new Vec3(SITE.x, SITE.y, SITE.z)).obs.filter(p => { const b = bot.blockAt(p); return b && b.name === 'obsidian'; }).length;
+}
 export function portalSiteCells() {
     if (!SITE) return [];
     const L = portalLayout(new Vec3(SITE.x, SITE.y, SITE.z));
@@ -89,12 +94,23 @@ export async function buildNetherPortal(bot, mem) {
     for (const p of L.interior) { const b = bot.blockAt(p); if (b && !/^(air|cave_air)$/.test(b.name)) await skills.breakBlockAt(bot, p.x, p.y, p.z); if (bot.interrupt_code) return { detail: 'interrupted' }; }
     // Bottom-up so every block has a support or neighbour to place against (a top corner placed first would float).
     const plan = [...L.corners.map(p => ({ p, name: fill })), ...L.obs.map(p => ({ p, name: 'obsidian' }))].sort((a, b) => a.p.y - b.p.y);
-    const failed = [];
-    for (const { p, name } of plan) {
-        const ok = await placeAt(bot, name, p).catch(() => false);
-        const b = bot.blockAt(p);
-        if (!ok && !(b && b.name === name)) failed.push(`${name}@${p.x},${p.y},${p.z}`);
-        if (bot.interrupt_code) return { detail: `interrupted; failed ${failed.join(' ')}` };
+    // Several passes: a block that had nothing to build off in pass 1 often has a neighbour after it (live 05:20: top-left
+    // corner failed, so the top obsidian next to it had no support and failed too; its right neighbour came later).
+    // Corners are scaffolding only (a corner-less frame lights fine).
+    let failed = [];
+    let todo = plan;
+    for (let pass = 0; pass < 3 && todo.length; pass++) {
+        failed = [];
+        const next = [];
+        for (const it of todo) {
+            const { p, name } = it;
+            const ok = await placeAt(bot, name, p).catch(() => false);
+            const b = bot.blockAt(p);
+            if (!ok && !(b && b.name === name)) { failed.push(`${name}@${p.x},${p.y},${p.z}`); next.push(it); }
+            if (bot.interrupt_code) return { detail: `interrupted; failed ${failed.join(' ')}` };
+        }
+        if (next.length === todo.length) break;   // no progress
+        todo = next;
     }
     const missing = L.obs.filter(p => { const b = bot.blockAt(p); return !b || b.name !== 'obsidian'; });
     if (missing.length) return { detail: `frame incomplete at ${o}: ${missing.length} obsidian missing; failed ${failed.slice(0, 4).join(' ')}` };

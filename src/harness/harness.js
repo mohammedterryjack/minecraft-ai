@@ -15,7 +15,7 @@ import { nextLadderGoal, ladderDone, LADDER, NIGHT, entryKey } from './curriculu
 import { ACTIONS, TIMEOUT_MIN, nearestBlock, nearestEntity, fluidSources, pourable } from './actions.js';
 import { verify } from './verify.js';
 import { buildOptions, decide } from './decide.js';
-import { setPortalSite } from './specials.js';
+import { setPortalSite, framePlaced } from './specials.js';
 import settings from '../agent/settings.js';
 import { scanNearby } from './perception.js';
 import { buildNetherPortal, usePortal, locateStronghold, activateEndPortal, fightDragon, SPECIAL_DONE } from './specials.js';
@@ -217,6 +217,7 @@ export class Harness {
         st.gearNext = (() => { try { return gearToEquip(bot); } catch (e) { return null; } })();
         let pl = null;
         st.pourableLava = () => { if (pl === null) { try { pl = fluidSources(bot, 'lava', 32).some(b => pourable(bot, b)); } catch (e) { pl = true; } } return pl; };
+        st.framePlaced = framePlaced(bot);
         st.death = deathInfo(this.mem.data.lastDeath, st);
         if (!(typeof st.health === 'number' && st.health <= 0)) this._lastSeen = { inv: { ...st.inv }, pos: here.clone(), dim };
         st.specialDone = (name) => !!(SPECIAL_DONE[name] && SPECIAL_DONE[name](st, mem));

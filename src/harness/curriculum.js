@@ -66,7 +66,11 @@ export const SPECIAL_NEEDS = {
 export function unmetNeed(special, state) {
     const needs = SPECIAL_NEEDS[special];
     if (!needs) return null;
-    for (const [item, count] of Object.entries(needs)) if ((state.inv[item] || 0) < count) return { item, count };
+    for (const [item, count] of Object.entries(needs)) {
+        // Obsidian already in the frame under construction counts (live 05:21: 9 placed, 1 held -> "collect 8 obsidian").
+        const placed = item === 'obsidian' && special === 'build_nether_portal' ? (state.framePlaced || 0) : 0;
+        if ((state.inv[item] || 0) + placed < count) return { item, count: count - placed };
+    }
     return null;
 }
 
