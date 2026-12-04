@@ -82,3 +82,7 @@ RESUME: cd ~/MinecraftBot/mc-helper; deploy = PR via cursor-github, pull in ~/Mi
 - Escape: self_preservation remembers the last safe standing cell (on solid non-hot ground, no lava/fire at feet/head) and, in lava without a water bucket, faces it and sprint-jump-swims for up to 4 s, then paths there. Replaces the random moveAway.
 - Prevention: harness collect never mines a target with lava above or beside it (same rule as pathfinder dontCreateFlow, which only guarded path digging).
 - Risk: obsidian made by pouring water may still have lava beside it and be skipped; the plan then re-pours or picks other obsidian.
+
+## 2026-12-04 01:55 GMT — fix226: no 2,300-block portal treks; parked travel parks its goal; eat to regenerate
+- Live 01:30-01:39: after leaving abh:void the bot was at -650,2290; enter_nether walked toward the remembered portal at -44,78,10 at night, health 4, and drowned. "parked 15 min" then retried at once, because the travel special is re-derived from blaze_rod each cycle.
+- Fixes: remembered portals count (and are used) only within 300 blocks (PORTAL_REACH), otherwise build a new one; if the travel special is parked, the goal needing it is parked too; when health <= 12 and food < 18, eat (health regenerates only at food >= 18).

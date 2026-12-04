@@ -216,6 +216,12 @@ export class Harness {
         if (state.dim && !VANILLA_DIMS.includes(state.dim)) return { step: { action: 'leaveDim', target: state.dim }, why: `in datapack dimension ${state.dim}` };
         const hostile = Object.values(bot.entities).find(e => e && e.name && HOSTILE.test(e.name) && e.position && e.position.distanceTo(bot.entity.position) < 8);
         if (state.health <= 6 && hostile) return { step: { action: 'retreat', target: hostile.name }, why: `health ${state.health}, ${hostile.name} near` };
+        // Health only regenerates with food >= 18: when hurt, top up food so health comes back (live 01:35: health 4,
+        // food 15-16 for minutes, then died on a long trek).
+        if (state.health <= 12 && state.food < 18) {
+            const edible = this._bestFood(state.inv, state.food);
+            if (edible) return { step: { action: 'eat', item: edible, target: edible }, why: `health ${state.health}, food ${state.food}/20: eat to regenerate` };
+        }
         if (state.food <= 14) {
             const edible = this._bestFood(state.inv, state.food);
             if (edible) return { step: { action: 'eat', item: edible, target: edible }, why: `food ${state.food}/20` };
@@ -299,6 +305,12 @@ export class Harness {
             const travel = travelSpecial(state.dim, goal.dim);
             if (!travel) {
                 console.log(`[harness] goal ${goal.key} needs ${goal.dim} but no route from ${state.dim}; parked 15 min`);
+                this.parked.set(goal.key, Date.now() + PARK_MS); return;
+            }
+            if (this._isParked(`special:${travel.special}`)) {
+                // The travel step is parked: park the goal that needs it too, so the ladder moves on instead of
+                // re-issuing the parked travel every cycle (live 01:30: enter_nether "parked" then retried at once).
+                console.log(`[harness] goal ${goal.key} needs ${goal.dim} but special:${travel.special} is parked; parked 15 min`);
                 this.parked.set(goal.key, Date.now() + PARK_MS); return;
             }
             why = `${goal.key} needs ${goal.dim}`;

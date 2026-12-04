@@ -72,3 +72,13 @@ test('harness collect: portal frame cells are excluded from obsidian mining', as
     assert.ok(ex.some(p => p.equals(new Vec3(0, 64, 0))) && ex.some(p => p.equals(new Vec3(1, 65, 0))));
     assert.equal(portalFrameCells(bot, 'stone'), null);
 });
+
+test('fix226: a remembered portal beyond PORTAL_REACH does not count as built', async () => {
+    const { SPECIAL_DONE, PORTAL_REACH } = await import('../src/harness/specials.js');
+    const { HarnessMemory } = await import('../src/harness/memory.js');
+    const mem = Object.create(HarnessMemory.prototype);
+    mem.data = { world: { nether_portal: [{ x: -44, y: 78, z: 10, dim: 'overworld' }] }, portals: { overworld: { x: -44, y: 78, z: 10 } } };
+    assert.equal(SPECIAL_DONE.build_nether_portal({ dim: 'overworld', pos: { x: -650, z: 2290 } }, mem), false);
+    assert.equal(SPECIAL_DONE.build_nether_portal({ dim: 'overworld', pos: { x: -40, z: 10 + PORTAL_REACH - 5 } }, mem), true);
+    assert.equal(SPECIAL_DONE.build_nether_portal({ dim: 'the_nether', pos: { x: 0, z: 0 } }, mem), true);
+});

@@ -55,14 +55,24 @@ export async function buildNetherPortal(bot, mem) {
     return { detail: `portal not lit (${lit ? lit.name : 'unknown'})` };
 }
 
+// A remembered portal further than this is not worth the trek (live 01:35: 2,300 blocks away at night, health 4,
+// drowned on the way); building a new one is cheaper. Same limit decides whether build_nether_portal is done.
+export const PORTAL_REACH = 300;
+const portalNear = (mem, pos, dim) => {
+    const q = mem.data.portals && mem.data.portals[dim];
+    if (q && (!pos || Math.hypot(q.x - pos.x, q.z - pos.z) <= PORTAL_REACH)) return true;
+    return !!(mem.knownBlock && mem.knownBlock('nether_portal', pos || null, PORTAL_REACH, dim));
+};
+
 // Walk into the nearest portal of `blockName` and wait for the dimension change.
 export async function usePortal(bot, mem, blockName = 'nether_portal') {
     const from = dimOf(bot);
     let target = null;
     const m = await scanNearby(bot, { r: 24, dy: 12 });
     if (m.has(blockName)) target = m.get(blockName).pos;
-    if (!target && mem.data.portals && mem.data.portals[from]) { const q = mem.data.portals[from]; target = new Vec3(q.x, q.y, q.z); }
-    if (!target && mem.knownBlock) { const q = mem.knownBlock(blockName, bot.entity.position, 100000, from); if (q) target = new Vec3(q.x, q.y, q.z); }
+    const p = bot.entity.position;
+    if (!target && mem.data.portals && mem.data.portals[from]) { const q = mem.data.portals[from]; if (Math.hypot(q.x - p.x, q.z - p.z) <= PORTAL_REACH) target = new Vec3(q.x, q.y, q.z); }
+    if (!target && mem.knownBlock) { const q = mem.knownBlock(blockName, p, PORTAL_REACH, from); if (q) target = new Vec3(q.x, q.y, q.z); }
     if (!target) return { detail: `no ${blockName} known in ${from}` };
     await skills.goToPosition(bot, target.x + 0.5, target.y, target.z + 0.5, 0);
     // Arrived but no portal block here any more (broken): forget it, so the ladder rebuilds instead of retrying.
@@ -176,7 +186,7 @@ export async function fightDragon(bot) {
 export const SPECIAL_DONE = {
     // A usable overworld portal is known (built, or found). Having visited the nether is not enough: the portal used
     // may have been broken since (live 00:32).
-    build_nether_portal: (s, mem) => !!(mem.data.portals && mem.data.portals.overworld) || !!(mem.knownBlock && mem.knownBlock('nether_portal', null, 1e9, 'overworld')),
+    build_nether_portal: (s, mem) => (s && s.dim && s.dim !== 'overworld') ? true : portalNear(mem, s && s.pos, 'overworld'),
     enter_nether: (s, mem) => !!(mem.data.visited && mem.data.visited.the_nether),
     locate_stronghold: (s, mem) => !!mem.knownBlock('end_portal_frame', s.pos, 100000, 'overworld') || s.dim === 'the_end',
     activate_end_portal: (s, mem) => s.dim === 'the_end' || !!(mem.data.visited && mem.data.visited.the_end),
