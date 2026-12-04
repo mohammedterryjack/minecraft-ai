@@ -240,3 +240,36 @@ test('harness sim: no natural obsidian -> bucket of water poured on lava, obsidi
     assert.ok(ok, `portal reached; inv ${JSON.stringify(s.inv)}`);
     assert.ok(s.inv.obsidian >= 10);
 });
+
+test('harness llm: the LLM-chosen legal action runs; its reason is logged; invalid output and timeouts fall back to the hint', { timeout: 60000 }, async () => {
+    const s = sim();
+    const prompts = [];
+    // 1) the model picks a non-hint legal action (explore) -> relocate runs
+    s.h.opts.model = { sendRequest: async (turns, sys) => { prompts.push(turns[0].content); const m = turns[0].content.match(/^(\d+)\. relocate/m); return `{"id": ${m[1]}, "reason": "look for a better area"}`; } };
+    const x0 = s.bot.entity.position.x;
+    await s.h.step();
+    assert.ok(s.bot.entity.position.x > x0, 'relocate chosen by the LLM ran');
+    assert.match(prompts[0], /LEGAL ACTIONS:/); assert.match(prompts[0], /\[hint\]/); assert.match(prompts[0], /DRAGON LADDER:/);
+    assert.ok(prompts[0].length < 12500, 'prompt fits the context budget');
+    assert.equal(s.h.lastBy, 'llm');
+    assert.equal(s.h.recent.at(-1).by, 'llm');
+    // 2) invalid id -> fallback to the hint (planner step), which makes progress
+    s.h.opts.model = { sendRequest: async () => '{"id": 999, "reason": "x"}' };
+    await s.h.step();
+    assert.equal(s.h.lastBy, 'fallback');
+    // 3) timeout -> fallback
+    s.h.opts.model = { sendRequest: () => new Promise(() => {}) };
+    s.h.opts.llmTimeoutMs = 50;
+    await s.h.step();
+    assert.equal(s.h.lastBy, 'fallback');
+    const L = s.h.mem.data.llm;
+    assert.equal(L.llm, 1); assert.equal(L.fallback, 2);
+});
+
+test('harness llm: a model that always takes the hint still climbs the ladder', { timeout: 60000 }, async () => {
+    const s = sim();
+    s.h.opts.model = { sendRequest: async (turns) => { const m = turns[0].content.match(/^(\d+)\. \[hint\]/m); return `ok {"id": ${m[1]}, "reason": "follow plan"}`; } };
+    const n = await runUntil(s, () => s.inv.stone_pickaxe > 0, 60);
+    assert.ok(n, 'stone pickaxe reached with LLM decisions');
+    assert.ok(s.h.mem.data.llm.llm >= n);
+});

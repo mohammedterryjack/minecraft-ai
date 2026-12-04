@@ -15,7 +15,7 @@ h4{margin:6px 0 3px;font-size:11px;letter-spacing:.06em;text-transform:uppercase
 <div class="mut" id="pos"></div><div class="mut" id="env"></div>
 <h4>Doing</h4><div id="act"></div>
 <h4>Holding</h4><div id="held"></div><h4>Inventory</h4><div class="grid" id="inv"></div></div>
-<div class="p" id="tr"><h4>Task</h4><div id="task"></div>
+<div class="p" id="tr"><h4>Decision</h4><div id="dec"></div><h4>Task</h4><div id="task"></div>
 <h4>Goal → plan</h4><div id="ms"></div><h4>Last verdict</h4><div id="critic"></div>
 <h4 id="skh">Skills</h4><div id="sk"></div><h4>Results</h4><div id="res"></div>
 <h4>Deaths</h4><div class="mut" id="deaths"></div><div class="mut" id="model" style="margin-top:6px"></div></div>
@@ -37,6 +37,7 @@ function render(S){const st=S.state,g=st?.gameplay;
  $('held').textContent=pretty(st?.inventory?.equipment?.mainHand)||'empty hand';
  const c=st?.inventory?.counts||{};$('inv').innerHTML=Object.entries(c).sort((a,b)=>b[1]-a[1]).slice(0,15).map(([k,v])=>`<span>${esc(pretty(k))} <b>${v}</b></span>`).join('')||'<span class=mut>—</span>';
  $('task').textContent=S.task||'—';
+ $('dec').innerHTML=S.decision?`<b class="${S.decision.by==='llm'?'ok':'bad'}">${S.decision.by==='llm'?'LLM chose':'fallback'}</b> ${esc(S.decision.action)}<br><span class=mut>${esc(S.decision.reason.slice(0,160))} · ${(S.decision.ms/1000).toFixed(1)}s</span>`:'<span class=mut>—</span>';
  $('ms').innerHTML=S.milestone?`<b>${esc(pretty(S.milestone.name))}</b> <span class=mut>→ ${esc(S.milestone.next)}</span><br><span class=mut>reached: ${S.milestonesReached.map(pretty).join(', ')||'—'}</span>`:'—';
  $('critic').innerHTML=S.critic?`<span class="${S.critic.ok?'ok':'bad'}">${S.critic.ok?'✔ success':'✘ fail'}</span> <span class=mut>(try ${S.critic.attempt}) ${esc(S.critic.text.slice(0,110))}</span>`:'—';
  if(S.harness){const H=S.harness;$('skh').textContent='Learned (verified)';

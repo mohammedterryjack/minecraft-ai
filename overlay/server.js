@@ -26,6 +26,11 @@ function parseLine(l) {
     const goal = m[1], why = m[2], doing = m[4];
     if (S.task !== goal) feed('task', 'Goal: ' + goal.replace(/:/, ' ×') + ' (' + why + ')');
     S.task = goal.replace(/:/, ' ×') + ' — ' + why; S.hplan = m[3].split(' > ').slice(0, 8); S.hdoing = doing; S.updated = Date.now(); return; }
+  // LLM decision (decision = llm): chosen action + one-line reason, or the planner fallback
+  if ((m = l.match(/^\[harness\] DECIDE (llm|fallback) (.*?) — (.*) \((\d+) ms/))) {
+    const who = m[1] === 'llm' ? 'LLM chose' : 'fallback';
+    S.decision = { by: m[1], action: m[2], reason: m[3], ms: +m[4], t: Date.now() };
+    feed('psn', `${who}: ${m[2]} — ${m[3].slice(0, 140)} (${(+m[4] / 1000).toFixed(1)}s)`); S.updated = Date.now(); return; }
   if ((m = l.match(/^\[harness\] VERIFY (.*?): (TRUE|FALSE|UNKNOWN)(.*?) gained (\d+) in ([\d.]+)s; p=([\d.]+)/))) {
     const ok = m[2] === 'TRUE'; if (ok) S.success++; else if (m[2] === 'FALSE') S.fail++;
     S.critic = { attempt: 0, ok, text: `${m[1]}: ${m[2]}${m[3]} (+${m[4]}, ${m[5]}s, p=${m[6]})`, t: Date.now(), verify: true };

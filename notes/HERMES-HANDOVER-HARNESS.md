@@ -11,6 +11,11 @@ Do NOT touch the Minecraft server (launchd com.mo.minecraftserver). Ask Mo befor
 - Process kills seen and fixed: refused-stop (#218 interruptible), watchdog SIGKILL in mineflayer-tool retrieveTools (#219 patch). If a new `[exit] LOUD` appears, read the 30 lines before it and watchdog_kill.json.
 - Fixed in #222: bot mined the frame of the portal it had used (now portal-adjacent cells are never mined); a nether visit alone no longer counts as "portal built" (needs a known overworld portal; broken portals are forgotten).
 
+## Decision mode (since 4 Dec ~02:15 GMT)
+- settings.js `"decision": "llm"` (default): the LLM (profile mo_bot chat model, LAN Qwen) picks every action from a legal typed list; the planner step is the [hint] and the fallback on bad output/timeout (120 s). Code: src/harness/decide.js; integration in harness.js step().
+- Watch: `grep "DECIDE\|LLM stats" logs/mindcraft.log | tail`. Many `DECIDE fallback` = model down/slow or bad JSON.
+- Rollback: `"decision": "planner"` (planner-only, as before) and restart icefox; full rollback `"brain": "legacy"`.
+
 ## What it is
 - `settings.js` `"brain": "harness"` (deployed tree `~/MinecraftBot/mindcraft`). No LLM code generation (allow_insecure_coding forced off).
 - Loop (src/harness/harness.js), one step at a time (min 1.5 s):
