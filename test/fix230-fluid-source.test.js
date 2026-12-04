@@ -44,3 +44,11 @@ test('fix233: a collect target in reach is dug directly (no pathfinding); lava b
     const r = await actCollect(bot, { action: 'collect', block: 'obsidian', item: 'obsidian', count: 1 }, { harvestTools: () => null });
     assert.match(r.detail, /dug obsidian in reach at \(2, 64, 0\) -> true/);
 });
+
+test('fix234: pourable lava = open above and not lava below', async () => {
+    const { pourable } = await import('../src/harness/actions.js');
+    const at = { '0,65,0': 'air', '0,63,0': 'stone', '1,65,0': 'air', '1,63,0': 'lava', '2,65,0': 'stone', '2,63,0': 'stone' };
+    const bot = { blockAt: (p) => ({ name: at[`${p.x},${p.y},${p.z}`] || 'stone', boundingBox: (at[`${p.x},${p.y},${p.z}`] || 'stone') === 'air' ? 'empty' : 'block' }) };
+    const b = (x) => ({ position: new Vec3(x, 64, 0) });
+    assert.deepEqual([0, 1, 2].map(x => pourable(bot, b(x))), [true, false, false]);
+});
