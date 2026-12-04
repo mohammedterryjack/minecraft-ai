@@ -138,3 +138,10 @@ test('harness planner: obsidian from water on lava when none is in sight (fill b
     assert.deepEqual(r.steps.map(s => s.action), ['fill', 'pour', 'collect']);
     assert.equal(r.steps[2].tool, 'diamond_pickaxe');
 });
+
+test('fix237: unseen common terrain (logs) is cheaper to find than rare blocks (dead_bush, bamboo)', async () => {
+    const { findCost } = await import('../src/harness/planner.js');
+    assert.ok(findCost('oak_log', false) < findCost('dead_bush', false));
+    assert.ok(findCost('oak_log', false) < findCost('bamboo', false));
+    assert.equal(findCost('bamboo', true), 8);
+});

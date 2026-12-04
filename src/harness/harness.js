@@ -136,6 +136,7 @@ export class Harness {
         if (this.idleUntil && Date.now() < this.idleUntil) return;
         const bot = this.agent.bot;
         if (!bot || !bot.entity || !bot.registry) return;
+        if (typeof bot.health === 'number' && bot.health <= 0) return;   // dead, awaiting respawn (live 04:22: "health 0/20, eat")
         if (Date.now() - this.lastPlayerMsg < PLAYER_QUIET_MS) return;
         if (!this.agent.isIdle() || this.agent.self_prompter.isActive()) return;
         if (!this.gd) {
@@ -213,7 +214,7 @@ export class Harness {
         };
         st.gearNext = (() => { try { return gearToEquip(bot); } catch (e) { return null; } })();
         st.death = deathInfo(this.mem.data.lastDeath, st);
-        if (!this.died && !st.dead) this._lastSeen = { inv: { ...st.inv }, pos: here.clone(), dim };
+        if (!(typeof st.health === 'number' && st.health <= 0)) this._lastSeen = { inv: { ...st.inv }, pos: here.clone(), dim };
         st.specialDone = (name) => !!(SPECIAL_DONE[name] && SPECIAL_DONE[name](st, mem));
         st.everDone = (key) => !!(mem.data.done && mem.data.done[key]);
         return st;

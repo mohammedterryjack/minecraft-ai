@@ -6,6 +6,10 @@ import { tierRank } from './gamedata.js';
 const NO_KILL = new Set(['villager', 'iron_golem', 'wandering_trader', 'player', 'snow_golem', 'allay', 'ender_dragon', 'wither', 'warden', 'elder_guardian', 'cat', 'wolf', 'parrot', 'horse', 'donkey', 'mule', 'llama', 'trader_llama', 'axolotl', 'fox', 'panda', 'piglin', 'zombified_piglin', 'bee', 'dolphin', 'turtle', 'sniffer', 'armadillo', 'camel', 'frog', 'goat', 'strider']);
 const FUEL_BASE = ['coal', 'charcoal'];
 const BUDGET = 40000;
+// Prior for finding a block never seen: common terrain is found quickly, other blocks are a long search (live 04:20: a
+// stick was planned from dead_bush / bamboo underground, 161 s of fruitless exploring, instead of logs -> planks -> sticks).
+export const COMMON_BLOCK = /(_log|_leaves|^stone|^cobblestone|^deepslate$|^dirt|^grass_block|^sand$|^gravel|^water|^andesite|^diorite|^granite|^coal_ore|^deepslate_coal_ore|^iron_ore|^deepslate_iron_ore|^copper_ore|^tuff)$|_log$/;
+export function findCost(block, known) { return known ? 8 : (COMMON_BLOCK.test(block) ? 15 : 40); }
 
 function replaceInto(dst, src) {
     if (dst === src) return;
@@ -142,7 +146,7 @@ export class Planner {
             const chance = this.ctx.gd.dropChance ? this.ctx.gd.dropChance(item, b) : 1;
             const per = 2 * this.ctx.edgeCost('collect', b) / chance;
             if (!present) {
-                cost += (known ? 8 : 40) * this.ctx.edgeCost('find', b);
+                cost += findCost(b, known) * this.ctx.edgeCost('find', b);
                 steps.push({ action: 'find', kind: 'block', target: b });
             }
             cost += per * deficit;
@@ -210,7 +214,7 @@ export class Planner {
         replaceInto(sim, t.sim); steps.push(...t.steps); cost += t.cost;
         if (!this.ctx.present(op.block)) {
             if (this.ctx.banned('find', op.block)) return null;
-            cost += (this.ctx.known(op.block) ? 8 : 40) * this.ctx.edgeCost('find', op.block);
+            cost += findCost(op.block, this.ctx.known(op.block)) * this.ctx.edgeCost('find', op.block);
             steps.push({ action: 'find', kind: 'block', target: op.block });
         }
         if (op.action === 'fill') {
