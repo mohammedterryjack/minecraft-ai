@@ -297,7 +297,20 @@ export function isDatapackHostile(e) {
     try { if (DATAPACK_HOSTILE_NAMES.test(JSON.stringify(e.metadata ?? []))) return true; } catch {}
     return false;
 }
+// fix223: enemies that took no damage from us for a while (invulnerable datapack mannequins, unreachable mobs) are
+// ignored for a time, so self_defense stops re-engaging them every second (live 01:00: Fighting -> unstuck -> Fighting
+// loop on a mannequin for minutes, blocking every harness step).
+const IGNORED_ENEMIES = new Map();   // entity id -> until (ms)
+export function ignoreEnemy(entity, ms = 10 * 60 * 1000) { if (entity && entity.id !== undefined) IGNORED_ENEMIES.set(entity.id, Date.now() + ms); }
+export function isIgnoredEnemy(entity) {
+    if (!entity || entity.id === undefined) return false;
+    const until = IGNORED_ENEMIES.get(entity.id);
+    if (until === undefined) return false;
+    if (Date.now() > until) { IGNORED_ENEMIES.delete(entity.id); return false; }
+    return true;
+}
 export function isHostile(mob) {
+    if (isIgnoredEnemy(mob)) return false;
     if (isDatapackHostile(mob)) return true;
     if (!mob || !mob.name) return false;
     // ViaVersion shows 1.21.4+ creakings as wardens named vb.entity.creaking; hitting can't kill them
