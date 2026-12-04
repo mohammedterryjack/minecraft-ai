@@ -131,6 +131,9 @@ export class Harness {
         if (!this.agent.isIdle() || this.agent.self_prompter.isActive()) return;
         if (!this.gd) {
             this.gd = makeGameData(bot.registry);
+            // The harness owns night shelter (interruptible); the legacy mode's shelterNow ignored interrupts and got the
+            // process killed (live 00:11 "refused stop" in mode:night_shelter).
+            try { if (bot.modes && bot.modes.exists && bot.modes.exists('night_shelter')) bot.modes.setOn('night_shelter', false); } catch (e) {}
             // First harness boot: the earliest recorded milestone if older than now (stores from before this field).
             const earliest = Object.values(this.mem.data.done || {}).filter(v => typeof v === 'string').sort()[0];
             const fb = this.mem.data.firstBoot;
