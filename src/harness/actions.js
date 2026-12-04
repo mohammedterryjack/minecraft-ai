@@ -38,6 +38,7 @@ async function exploreHop(bot, mem, hop = 40) {
 import { scanNearby } from './perception.js';
 import { tierRank } from './gamedata.js';
 import { familyOf, isJunk } from './harness.js';
+import { portalSiteCells } from './specials.js';
 
 const dimOf = (bot) => String(bot.game && bot.game.dimension || 'overworld').replace('minecraft:', '');
 
@@ -149,7 +150,7 @@ export async function actCollect(bot, step, gd) {
     let n = step.chance ? Math.ceil(step.count / step.chance) + 1 : step.count;
     if (/_log$/.test(step.item)) n = Math.max(n, 3);   // logs: collect a few at once (each tree trip is costly)
     if (step.item === 'cobblestone') n = Math.max(n, 3);
-    const exclude = [...(portalFrameCells(bot, target) || []), ...lavaSideCells(bot, target), ...unreachableCells(target)];
+    const exclude = [...(portalFrameCells(bot, target) || []), ...(target === 'obsidian' ? portalSiteCells() : []), ...lavaSideCells(bot, target), ...unreachableCells(target)];
     // The block collectBlock will go for (nearest not excluded): if the step gains nothing, that block is skipped for
     // 10 min (live 02:45-02:52: "collect 1 obsidian" 4x on the same unreachable block, 90-100 s each, cut by unstuck).
     const first = nearestNotExcluded(bot, target, exclude);
