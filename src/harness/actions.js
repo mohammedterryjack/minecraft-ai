@@ -84,6 +84,18 @@ export async function actFind(bot, step, mem) {
     return { detail: (await seenAsync()) ? 'found' : 'not found after exploring' };
 }
 
+// Never mine a portal's frame (live 00:32: the obsidian "found" at -43,77,10 was the frame of the portal the bot had
+// used at 00:22; mining it destroyed the way to the nether). Cells next to portal blocks are excluded.
+export function portalFrameCells(bot, blockName) {
+    if (!/obsidian|end_portal_frame/.test(blockName) || !bot.findBlocks || !bot.registry) return null;
+    const ids = ['nether_portal', 'end_portal'].map(n => bot.registry.blocksByName[n]).filter(Boolean).map(b => b.id);
+    const portal = bot.findBlocks({ matching: ids, maxDistance: 24, count: 64 });
+    if (!portal.length) return null;
+    const out = [];
+    for (const p of portal) for (const [dx, dy, dz] of [[1,0,0],[-1,0,0],[0,1,0],[0,-1,0],[0,0,1],[0,0,-1],[1,1,0],[-1,1,0],[1,-1,0],[-1,-1,0],[0,1,1],[0,1,-1],[0,-1,1],[0,-1,-1]]) out.push(p.offset(dx, dy, dz));
+    return out;
+}
+
 export async function actCollect(bot, step, gd) {
     // A chance drop (gravel -> flint) is collected by digging the block itself, enough times to expect the count.
     // Always the block the planner chose (exact variant, e.g. deepslate_coal_ore), never the item name.
@@ -103,7 +115,7 @@ export async function actCollect(bot, step, gd) {
     let n = step.chance ? Math.ceil(step.count / step.chance) + 1 : step.count;
     if (/_log$/.test(step.item)) n = Math.max(n, 3);   // logs: collect a few at once (each tree trip is costly)
     if (step.item === 'cobblestone') n = Math.max(n, 3);
-    const ok = await skills.collectBlock(bot, target, Math.min(n, 16));
+    const ok = await skills.collectBlock(bot, target, Math.min(n, 16), portalFrameCells(bot, target));
     await pickupUseful(bot, step.item).catch(() => {});
     return { detail: `collectBlock(${target}, ${Math.min(n, 16)}) -> ${ok}` };
 }

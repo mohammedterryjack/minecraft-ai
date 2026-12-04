@@ -61,3 +61,8 @@ RESUME: cd ~/MinecraftBot/mc-helper; deploy = PR via cursor-github, pull in ~/Mi
 ## 2026-12-04 00:38 GMT — #221 deployed 00:32
 - Gate + night_shelter mode off live; no kills since. obsidian 6/10 (natural obsidian found at -43,77,10; ~90 s per collect step, unstuck interrupts).
 - fix222 (pending): shelter verdict TRUE only on "shelterNow -> true" (an abandoned shelter was TRUE).
+
+## 2026-12-04 00:58 GMT — first nether visit + portal memory fixes (fix222)
+- Live 00:22:52 GMT: special enter_nether TRUE ("entered the_nether") through an existing portal at -44,78,10; searched for blazes; died in the nether (-12,91,-2) ~00:23, respawned overworld.
+- 00:32: harness then mined that portal's obsidian frame ("remembered obsidian at -43,77,10") -> portal gone; build_nether_portal counted done because the nether was visited -> enter_nether "no nether_portal known" loop.
+- Fixes: obsidian/frame mining excludes cells next to portal blocks; usePortal records the portal it used as the way back and falls back to remembered nether_portal blocks, forgets a portal that is gone; build_nether_portal done only with a known overworld portal; best harvest tool held before digging; unstuck waits 90 s on harness dig steps; portal frame placed bottom-up and checked before lighting; no "surface" climb in nether/end; shelter verdict needs shelterNow -> true.
