@@ -57,6 +57,8 @@ function rotateLog(fp, max, keep) {
     } catch (e) { console.log('[log] rotation failed: ' + e.message); }
 }
 
+const VANILLA_DIMS = ['overworld', 'the_nether', 'the_end'];
+
 export class Harness {
     // opts (tests/simulation): { actions, inventoryOf(bot), scan(bot), dir }
     constructor(agent, opts = {}) {
@@ -208,6 +210,10 @@ export class Harness {
     // ---- goal policy: survival first, then the ladder -----------------------------------------------------------
     survivalStep(state) {
         const bot = this.agent.bot;
+        // Datapack dimensions (A Breach Happened 'abh:void' etc.) are not part of the game ladder: nothing can be
+        // mined or placed there (adventure mode, interaction range -1e6) and the floor is an invisible barrier
+        // plane at y 32 — the "walking on air" Mo saw at 01:15. Leave first (abh:void exits on sneak).
+        if (state.dim && !VANILLA_DIMS.includes(state.dim)) return { step: { action: 'leaveDim', target: state.dim }, why: `in datapack dimension ${state.dim}` };
         const hostile = Object.values(bot.entities).find(e => e && e.name && HOSTILE.test(e.name) && e.position && e.position.distanceTo(bot.entity.position) < 8);
         if (state.health <= 6 && hostile) return { step: { action: 'retreat', target: hostile.name }, why: `health ${state.health}, ${hostile.name} near` };
         if (state.food <= 14) {

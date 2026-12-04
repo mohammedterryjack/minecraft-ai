@@ -71,3 +71,8 @@ RESUME: cd ~/MinecraftBot/mc-helper; deploy = PR via cursor-github, pull in ~/Mi
 - Live after #222 deploy: self_defense fought a datapack mannequin for ~21 s, unstuck interrupted, self_defense re-engaged — every harness step was interrupted in 0.1 s.
 - Root cause: defendSelf only stops on kill/interrupt; an invulnerable/unreachable target never dies.
 - Fix: defendSelf gives up on an enemy with no entityHurt for 12 s and mc.ignoreEnemy() hides it from isHostile for 10 min (all callers, incl. harness retreat).
+
+## 2026-12-04 01:20 GMT — fix224: "walking on air" = datapack void dimension
+- Mo saw icefox walking on air. Cause: the 'A Breach Happened' datapack moved it into dimension abh:void (noise default_block = minecraft:barrier, floor at y 32; barriers are invisible, so it looks like air in game and in Bot View). The datapack also sets adventure mode and interaction range -1e6 there, so nothing can be mined/placed: every find/collect failed and goals parked ("no route from abh:void").
+- Not flight: no creative/fly ability, no fly kicks in the server log (only 2x "moved wrongly" 00:04 and 1x "moved too quickly" 00:39 GMT, normal corrections).
+- Fix: survivalStep's first rule leaves any non-vanilla dimension (leaveDim step: sneak; abh:void/leave advancement = in abh:void + sneaking), verified by dimension change.
