@@ -2,7 +2,9 @@
 //   perceive -> typed state -> goal (survival, then tech-tree ladder) -> deterministic plan -> ONE typed action
 //   -> VERIFY (state diff) -> record (learning store) -> replan.
 // Design: notes/HARNESS-PLAN-20261203.md (GITM / Plan4MC / Odyssey action+planner pattern; jev-agent VERIFY authority).
-// The LLM is not called here (v1). Player chat is handled by the conversation layer; the harness pauses meanwhile.
+// decision 'llm' (default, settings.decision): the LLM chooses each typed action from the legal set (decide.js); the
+// planner's step is only an annotated hint and the fallback. decision 'planner': the planner's step runs directly (rollback).
+// Player chat is handled by the conversation layer; the harness pauses meanwhile.
 import fs from 'node:fs';
 import path from 'node:path';
 import * as world from '../agent/library/world.js';
@@ -12,6 +14,8 @@ import { HarnessMemory } from './memory.js';
 import { nextLadderGoal, ladderDone, LADDER, NIGHT, entryKey } from './curriculum.js';
 import { ACTIONS, TIMEOUT_MIN, nearestBlock, nearestEntity } from './actions.js';
 import { verify } from './verify.js';
+import { buildOptions, decide } from './decide.js';
+import settings from '../agent/settings.js';
 import { scanNearby } from './perception.js';
 import { buildNetherPortal, usePortal, locateStronghold, activateEndPortal, fightDragon, SPECIAL_DONE } from './specials.js';
 
@@ -75,6 +79,9 @@ export class Harness {
         this.goalFails = new Map();
         this.startedAt = Date.now();
         this.trace = [];           // verified steps toward the current goal (for macros)
+        this.recent = [];          // last results shown to the LLM: { label, verdict, failure, secs, by }
+        this.lastBy = 'planner';
+        this.decision = opts.decision || settings.decision || 'llm';
         this.status = { goal: null, plan: [], action: null, verdict: null, note: 'booting' };
         this.dir = opts.dir || `./bots/${agent.name}/harness`;
         this.mem = new HarnessMemory(this.dir);
@@ -194,6 +201,20 @@ export class Harness {
         st.specialDone = (name) => !!(SPECIAL_DONE[name] && SPECIAL_DONE[name](st, mem));
         st.everDone = (key) => !!(mem.data.done && mem.data.done[key]);
         return st;
+    }
+
+    _pushRecent(r) {
+        this.recent.push(r); if (this.recent.length > 8) this.recent.shift();
+        // Learning: which LLM choices worked (verified), next to the planner fallback's record.
+        const L = this.mem.data.llm || (this.mem.data.llm = { llm: 0, fallback: 0, msSum: 0, msN: 0, ok: {}, fail: {} });
+        const bucket = r.verdict === 'TRUE' ? L.ok : r.verdict === 'FALSE' ? L.fail : null;
+        if (bucket) bucket[r.by] = (bucket[r.by] || 0) + 1;
+    }
+    _llmStat(d) {
+        const L = this.mem.data.llm || (this.mem.data.llm = { llm: 0, fallback: 0, msSum: 0, msN: 0, ok: {}, fail: {} });
+        L[d.by] = (L[d.by] || 0) + 1;
+        L.msSum += d.ms || 0; L.msN += 1;
+        if ((L.llm + L.fallback) % 10 === 0) console.log(`[harness] LLM stats: ${L.llm} chosen by LLM, ${L.fallback} fallback, avg ${Math.round(L.msSum / Math.max(1, L.msN))} ms; verified TRUE ${JSON.stringify(L.ok)} FALSE ${JSON.stringify(L.fail)}`);
     }
 
     _banned(kind, target) { const u = this.bans.get(`${kind}:${target}`); return u !== undefined && u > Date.now(); }
@@ -316,9 +337,8 @@ export class Harness {
             why = `${goal.key} needs ${goal.dim}`;
             goal = { special: travel.special, key: `special:${travel.special}`, travelTo: travel.to };
         }
-        if (goal.special) { await this._runSpecial(goal, state, why); return; }
         let plan = [];
-        if (!step) {
+        if (!goal.special && !step) {
             const r = this.planner(state).plan({ item: goal.item, count: goal.count }, state.inv);
             if (!r.ok || r.steps.length === 0) {
                 console.log(`[harness] no plan for ${goal.key}: ${r.reason || 'empty plan'}; parked 15 min`);
@@ -329,6 +349,29 @@ export class Harness {
             }
             plan = r.steps; step = plan[0];
         }
+        this.lastBy = 'planner';
+        if (this.decision === 'llm') {
+            // The agent chooses: the planner's step (or survival step / special) is only the [hint] among legal actions.
+            const hint = goal.special ? { special: goal.special, goalKey: goal.key, travelTo: goal.travelTo } : { step, goalKey: goal.key };
+            const options = buildOptions(this, state, hint, { stepLabel, stepTarget });
+            const goalLine = `${goal.key} (${why})${plan.length ? '; planner: ' + plan.slice(0, 6).map(stepLabel).join(' > ') : ''}`;
+            this._status(goal, plan, 'thinking…', null, `choosing among ${options.length} actions`);
+            const model = this.opts.model || (this.agent.prompter && this.agent.prompter.chat_model);
+            const d = await decide(model, this, state, options, { recent: this.recent, goalLine, timeoutMs: this.opts.llmTimeoutMs });
+            this._llmStat(d);
+            const o = d.option;
+            const reason = d.by === 'llm' ? d.reason : `fallback (${d.why})`;
+            console.log(`[harness] DECIDE ${d.by} ${o.label} — ${reason} (${d.ms} ms, ${options.length} options${o.hint ? ', = hint' : ''})`);
+            this.mem.logEvent('decisions', { by: d.by, label: o.label, hint: !!o.hint, reason, ms: d.ms, options: options.length });
+            this.lastBy = d.by;
+            this.lastReason = reason;
+            if (!o.hint) {
+                why = `chosen by LLM: ${reason}`;
+                if (o.special) goal = { special: o.special, key: o.goalKey || `special:${o.special}`, travelTo: o.travelTo };
+                else { step = o.step; plan = [step]; goal = { key: o.goalKey || `llm:${o.label}`, item: step.item || step.target }; }
+            } else if (d.by === 'llm') why = `${why}; LLM: ${reason}`;
+        }
+        if (goal.special) { await this._runSpecial(goal, state, why); return; }
         const label = stepLabel(step);
         console.log(`[harness] goal ${goal.key} (${why}); plan ${plan.length ? plan.map(stepLabel).join(' > ') : label}; doing ${label}`);
         this._status(goal, plan, label, null, why);
@@ -349,6 +392,7 @@ export class Harness {
         const learnable = !['shelter', 'retreat', 'relocate', 'equip'].includes(step.action);
         if (learnable) this.mem.record(step.action, target, v.verdict, secs);
         const out = String(run.message || '').replace(/\s+/g, ' ').slice(-240);
+        this._pushRecent({ label, verdict: v.verdict, failure: v.failure, secs: Math.round(secs), by: this.lastBy });
         console.log(`[harness] VERIFY ${label}: ${v.verdict}${v.failure ? ' ' + v.failure : ''}${run.interrupted && run.interruptedBy ? ' by ' + String(run.interruptedBy.by || run.interruptedBy.kind || run.interruptedBy) : ''} gained ${v.gained} in ${secs.toFixed(1)}s; p=${this.mem.successRate(step.action, target).toFixed(2)}; ${detail}`);
         this.mem.logEvent('actions', { goal: goal.key, action: step.action, target, verdict: v.verdict, failure: v.failure, gained: v.gained, secs: Math.round(secs), pos: fmtPos(state.pos), detail, out });
         const sk = `${goal.key}|${label}`;
@@ -411,6 +455,7 @@ export class Harness {
             : goal.special === 'go_overworld' ? after.dim === 'overworld' : after.specialDone(goal.special);
         const verdict = done ? 'TRUE' : (run.interrupted && !run.timedout ? 'UNKNOWN' : 'FALSE');
         this.mem.record('special', goal.special, verdict, secs);
+        this._pushRecent({ label, verdict, failure: null, secs: Math.round(secs), by: this.lastBy });
         console.log(`[harness] VERIFY ${label}: ${verdict} gained ${done ? 1 : 0} in ${secs.toFixed(1)}s; p=${this.mem.successRate('special', goal.special).toFixed(2)}; ${detail}`);
         this.mem.logEvent('actions', { goal: goal.key, action: 'special', target: goal.special, verdict, secs: Math.round(secs), pos: fmtPos(state.pos), detail });
         if (!done) {
@@ -447,7 +492,7 @@ export class Harness {
         const bot = this.agent.bot;
         let inv = null;
         try { inv = this.opts.inventoryOf ? this.opts.inventoryOf(bot) : world.getInventoryCounts(bot); } catch (e) { inv = null; }
-        this.status = { t: new Date().toISOString(), food: bot && bot.food, health: bot && bot.health, pos: bot && bot.entity ? fmtPos(bot.entity.position) : null, inv, goal: goal ? goal.key : null, plan: (plan || []).map(stepLabel).slice(0, 12), action, verdict: verdict || this.status.verdict, note: String(note || '').slice(0, 200) };
+        this.status = { t: new Date().toISOString(), food: bot && bot.food, health: bot && bot.health, pos: bot && bot.entity ? fmtPos(bot.entity.position) : null, inv, goal: goal ? goal.key : null, plan: (plan || []).map(stepLabel).slice(0, 12), action, verdict: verdict || this.status.verdict, note: String(note || '').slice(0, 200), decidedBy: this.lastBy, reason: this.lastReason || null };
         try { fs.writeFileSync(path.join(this.dir, 'status.json'), JSON.stringify(this.status)); } catch (e) { /* status is for the overlay only */ }
     }
 }

@@ -1,0 +1,165 @@
+// LLM decision layer (decision = 'llm', default under brain = 'harness'). Mo, 4 Dec 01:43 GMT: icefox must be a real
+// agent that chooses each action itself, like a human playing; speed does not matter.
+//
+// Each step the LLM sees a compact typed state and a list of LEGAL typed actions (each with its expected effect and
+// learned success rate). The planner's next step is one of them, marked [hint]. The LLM returns strict JSON
+// {"id": n, "reason": "..."}; anything else, or no answer within LLM_TIMEOUT_MS, falls back to the hint.
+// Verification stays state-based (verify.js); only verified outcomes change the learned numbers.
+import { LADDER, entryKey, ladderDone, NIGHT } from './curriculum.js';
+
+export const LLM_TIMEOUT_MS = 120000;
+export const MAX_OPTIONS = 16;
+const PROMPT_CHAR_BUDGET = 12000;   // ~3-4k tokens: leaves room in the 8192-token context for the answer
+
+export const SYSTEM_PROMPT = [
+    'You are icefox2000, playing Minecraft Java survival like a careful human player.',
+    'Aims, in order: stay alive; progress the tech tree; finally kill the Ender Dragon.',
+    'Each turn choose exactly ONE action from LEGAL ACTIONS (by its number).',
+    'The [hint] is a planner suggestion toward the current goal; take it unless you have a better reason.',
+    'Use RECENT RESULTS and NOTES: do not repeat an action that just failed the same way; prefer actions with a higher p (learned success rate).',
+    'Reply with JSON only, no other text: {"id": <number>, "reason": "<one short line>"}',
+].join('\n');
+
+export function stepEffect(step) {
+    switch (step.action) {
+        case 'find': return `explore until a ${step.target} is in sight`;
+        case 'collect': return `mine ${step.block} for +${step.count} ${step.item}`;
+        case 'craft': return `craft +${step.count} ${step.item}`;
+        case 'smelt': return `smelt ${step.input || ''} into +${step.count} ${step.item}`;
+        case 'kill': return `kill a ${step.entity} for ${step.item}`;
+        case 'eat': return `eat ${step.item} (food and then health go up)`;
+        case 'fill': return `fill a bucket at ${step.block}`;
+        case 'pour': return `pour water on lava to make obsidian`;
+        case 'relocate': return `travel ~${step.dist || 120} blocks to a new area`;
+        case 'shelter': return 'dig in and wait out the night';
+        case 'retreat': return `run away from ${step.target}`;
+        case 'tossJunk': return 'drop junk to free inventory slots';
+        case 'equip': return `wear/hold ${step.item}`;
+        case 'leaveDim': return `leave dimension ${step.target}`;
+        default: return step.action;
+    }
+}
+
+const SPECIAL_EFFECT = {
+    build_nether_portal: 'build and light a nether portal here (needs 10 obsidian + flint_and_steel)',
+    enter_nether: 'walk into the nether portal', go_overworld: 'walk into a portal back to the overworld',
+    locate_stronghold: 'throw eyes of ender to find the stronghold', activate_end_portal: 'fill the end portal frame and enter the end',
+    kill_ender_dragon: 'fight the ender dragon', enter_end: 'enter the end portal',
+};
+
+// Options: [{ id, label, effect, p, hint, step } | { id, label, effect, p, hint, special, travelTo }], hint first.
+export function buildOptions(h, state, hint, { stepLabel, stepTarget }) {
+    const out = [];
+    const seen = new Set();
+    const mem = h.mem;
+    const add = (o) => {
+        if (!o || seen.has(o.label) || out.length >= MAX_OPTIONS) return;
+        seen.add(o.label);
+        out.push({ ...o, id: out.length + 1 });
+    };
+    const stepOpt = (step, goalKey, isHint = false) => step && ({
+        label: stepLabel(step), effect: stepEffect(step), step, goalKey, hint: isHint,
+        p: mem.successRate ? mem.successRate(step.action, stepTarget(step)) : 0.5,
+    });
+    const specialOpt = (special, goalKey, travelTo, isHint = false) => ({
+        label: `special ${special}`, effect: SPECIAL_EFFECT[special] || special, special, travelTo, goalKey, hint: isHint,
+        p: mem.successRate ? mem.successRate('special', special) : 0.5,
+    });
+    if (hint) add(hint.special ? specialOpt(hint.special, hint.goalKey, hint.travelTo, true) : stepOpt(hint.step, hint.goalKey, true));
+
+    // Survival choices, always offered when they make sense.
+    const edible = h._bestFood ? h._bestFood(state.inv, state.food) : null;
+    if (edible && state.food < 20) add(stepOpt({ action: 'eat', item: edible, target: edible }, 'survive:eat'));
+    if (state.gearNext) add(stepOpt({ action: 'equip', item: state.gearNext, target: state.gearNext }, 'survive:equip'));
+    if (state.dim === 'overworld' && NIGHT(state.time)) add(stepOpt({ action: 'shelter', target: 'night' }, 'survive:shelter'));
+
+    // Ladder goals: the first step of the planner's plan for each of the next few undone entries in this dimension.
+    let pendingBefore = false, items = 0;
+    for (const e of LADDER) {
+        if (out.length >= MAX_OPTIONS - 2) break;
+        if (ladderDone(e, state)) continue;
+        const key = entryKey(e);
+        if (h._isParked && h._isParked(key)) { pendingBefore = true; continue; }
+        if (e.special) {
+            if (!pendingBefore && (!e.dim || e.dim === state.dim)) add(specialOpt(e.special, key));
+            break;   // nothing past an undone special is reachable yet
+        }
+        if (e.dim && e.dim !== state.dim) { pendingBefore = true; continue; }
+        if (items >= 4) { pendingBefore = true; continue; }
+        try {
+            const r = h.planner(state).plan({ item: e.item, count: e.count }, state.inv);
+            if (r.ok && r.steps.length) { add(stepOpt(r.steps[0], key)); items++; }
+        } catch (err) { /* a planner error drops the option */ }
+        pendingBefore = true;
+    }
+
+    // Visible logs are always useful; exploring is always possible.
+    for (const [name, v] of state.blocks || []) {
+        if (out.length >= MAX_OPTIONS - 1) break;
+        if (/_log$/.test(name) && v.d2 <= 24 * 24) { add(stepOpt({ action: 'collect', block: name, item: name, count: 4 }, `${name}:4`)); break; }
+    }
+    add(stepOpt({ action: 'relocate', dist: 120 }, 'explore'));
+    return out;
+}
+
+const fmt = (n) => (typeof n === 'number' ? Math.round(n * 10) / 10 : n);
+
+export function buildPrompt(h, state, options, { recent = [], goalLine = '' } = {}) {
+    const p = state.pos || { x: 0, y: 0, z: 0 };
+    const inv = Object.entries(state.inv || {}).filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1]).map(([k, n]) => `${k} ${n}`).join(', ');
+    const blocks = [...(state.blocks || [])].sort((a, b) => a[1].d2 - b[1].d2).slice(0, 20).map(([k, v]) => `${k} ${Math.round(Math.sqrt(v.d2))}m`).join(', ');
+    const mobs = [...(state.ents || [])].sort((a, b) => a[1] - b[1]).slice(0, 10).map(([k, d]) => `${k} ${Math.round(d)}m`).join(', ');
+    const done = LADDER.filter(e => ladderDone(e, state)).length;
+    const next = LADDER.filter(e => !ladderDone(e, state)).slice(0, 4).map(entryKey).join(', ');
+    const notes = ((h.mem.data && h.mem.data.notes) || []).slice(-5).map(n => `- ${n.text}`).join('\n');
+    const lines = [
+        `STATE: dim ${state.dim}, pos ${Math.round(p.x)},${Math.round(p.y)},${Math.round(p.z)}, time ${state.time}${NIGHT(state.time) ? ' (night)' : ' (day)'}, health ${fmt(state.health)}/20, food ${state.food}/20, free slots ${state.emptySlots}`,
+        `INVENTORY: ${inv || 'empty'}`,
+        `NEARBY BLOCKS: ${blocks || 'none'}`,
+        `NEARBY MOBS: ${mobs || 'none'}`,
+        `DRAGON LADDER: ${done}/${LADDER.length} done; next: ${next || 'nothing'}`,
+        goalLine ? `CURRENT GOAL: ${goalLine}` : '',
+        `RECENT RESULTS:\n${recent.slice(-5).map(r => `- ${r.label}: ${r.verdict}${r.failure ? ' ' + r.failure : ''} (${r.secs}s, chosen by ${r.by})`).join('\n') || '- none yet'}`,
+        notes ? `NOTES:\n${notes}` : '',
+        `LEGAL ACTIONS:\n${options.map(o => `${o.id}. ${o.hint ? '[hint] ' : ''}${o.label} — ${o.effect} (p=${o.p.toFixed(2)})`).join('\n')}`,
+        'Reply with JSON only: {"id": <number>, "reason": "<one short line>"}',
+    ].filter(Boolean);
+    let text = lines.join('\n');
+    if (text.length > PROMPT_CHAR_BUDGET) text = text.slice(text.length - PROMPT_CHAR_BUDGET);   // keep the actions (end)
+    return text;
+}
+
+// Strict: one JSON object with an integer id from the legal list. Returns { option, reason } or { error }.
+export function parseChoice(text, options) {
+    const s = String(text || '').replace(/<think>[\s\S]*?<\/think>/g, '');
+    const m = s.match(/\{[^{}]*\}/);
+    if (!m) return { error: 'no JSON object' };
+    let j;
+    try { j = JSON.parse(m[0]); } catch (e) { return { error: 'bad JSON' }; }
+    const id = Number(j.id);
+    if (!Number.isInteger(id)) return { error: 'id not an integer' };
+    const option = options.find(o => o.id === id);
+    if (!option) return { error: `id ${id} not legal` };
+    return { option, reason: String(j.reason || '').replace(/\s+/g, ' ').slice(0, 160) };
+}
+
+// Ask the model; never throws. Falls back to the hint on timeout, error or invalid output.
+export async function decide(model, h, state, options, ctx = {}) {
+    const hint = options.find(o => o.hint) || options[0];
+    const t0 = Date.now();
+    if (!model || typeof model.sendRequest !== 'function') return { option: hint, by: 'fallback', why: 'no model', ms: 0 };
+    const prompt = buildPrompt(h, state, options, ctx);
+    let timer;
+    try {
+        const reply = await Promise.race([
+            model.sendRequest([{ role: 'user', content: prompt }], SYSTEM_PROMPT),
+            new Promise((_, rej) => { timer = setTimeout(() => rej(new Error('timeout')), ctx.timeoutMs || LLM_TIMEOUT_MS); }),
+        ]);
+        const ms = Date.now() - t0;
+        const c = parseChoice(reply, options);
+        if (c.error) return { option: hint, by: 'fallback', why: `invalid: ${c.error}; reply ${String(reply).replace(/\s+/g, ' ').slice(0, 80)}`, ms };
+        return { option: c.option, by: 'llm', reason: c.reason, ms };
+    } catch (e) {
+        return { option: hint, by: 'fallback', why: String(e && e.message || e).slice(0, 80), ms: Date.now() - t0 };
+    } finally { clearTimeout(timer); }
+}

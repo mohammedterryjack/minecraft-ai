@@ -68,6 +68,8 @@ const settings = {
 
     // harness: "harness" = typed-action harness brain (src/harness, no code generation); "legacy" = Voyager loop (rollback: set "legacy" and restart icefox)
     "brain": "harness",
+    // harness decision: "llm" = the LLM chooses each typed action from the legal set (planner step = hint + fallback); "planner" = planner only (rollback)
+    "decision": "llm",
     "allow_insecure_coding": true, // allows newAction command and model can write/run code on your computer. enable at own risk
     "allow_vision": false, // allows vision model to interpret screenshots as inputs
     "blocked_actions" : ["!startConversation", "!endConversation", "!restart", "!clearChat", "!stfu", "!placeHere", "!goToRememberedPlace"] , // commands to disable and remove from docs. Ex: ["!setMode"]
