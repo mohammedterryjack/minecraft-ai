@@ -48,3 +48,7 @@ RESUME: cd ~/MinecraftBot/mc-helper; deploy = PR via cursor-github, pull in ~/Mi
 - Two process kills 23:07, 23:13: "Code execution refused stop after 10 seconds" (collectBlock ignoring a mode interrupt). Fixed in #218 (b7920ad2, suite 1668/0): interruptible() stops path/dig/controls and abandons after 4 s grace. Also: no ingot->nugget->ingot cycles; minecraft-data silk/no-silk dropChance renormalised (coal_ore 0.5 -> 1, was mining 16 ores for 8 coal); gravel flint 10%; collect targets the planned block; first-boot clock from earliest milestone.
 - #218 deployed 23:24; 5 min clean (no kill, iron collected 6, smelting).
 - Open: shelterNow returns false at night (interrupted by unstuck/self_defense); self_preservation/self_defense interrupts many steps underground.
+
+## 2026-12-04 00:01 GMT — #219 deployed
+- #219 (a0a7a7b3, suite 1677/0) deployed 23:55: auto-wear armour/shield (chestplate, leggings, boots, shield worn on boot), materials stay done, no-harvest-tool fail-fast, mineflayer-tool no-chest patch (23:37 watchdog kill), bounded helper moves, Hermes handover note.
+- Milestones: diamond_pickaxe 23:56:01 GMT, diamond_sword 23:56:05 GMT (2h01m since first harness boot). Next goal obsidian:10: find obsidian FALSE NO_TARGET (natural obsidian rare) -> next fix: make obsidian from lava + water bucket.

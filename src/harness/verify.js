@@ -26,7 +26,7 @@ export function verify(step, before, after, run) {
     const gain = (item) => d[item] || 0;
     let ok = false, gained = 0;
     switch (step.action) {
-        case 'collect': case 'kill': case 'craft': case 'smelt':
+        case 'collect': case 'kill': case 'craft': case 'smelt': case 'fill':
             gained = gain(step.item); ok = gained > 0; break;
         case 'find':
             ok = !!after.sees(step.kind, step.target); gained = ok ? 1 : 0; break;
@@ -35,6 +35,8 @@ export function verify(step, before, after, run) {
         case 'tossJunk':
             // Verified after the walk-away: the tossed items must still be gone (not re-collected).
             ok = (step.items || [{ item: step.item }]).every(i => gain(i.item) < 0); break;
+        case 'pour':
+            ok = !!(after.sees && after.sees('block', 'obsidian')); gained = ok ? 1 : 0; break;
         case 'equip':
             // Verified by the slot, not the text: the item is no longer in gearToEquip's list (worn).
             ok = !!(after.gearNext !== undefined && after.gearNext !== step.item); break;

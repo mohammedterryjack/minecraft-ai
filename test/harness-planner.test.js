@@ -124,3 +124,17 @@ test('harness gamedata: ore drops are certain without silk touch; flint from gra
     assert.equal(gd.dropChance('cobblestone', 'stone'), 1);
     assert.equal(gd.dropChance('flint', 'gravel'), 0.1);
 });
+
+test('harness planner: obsidian from water on lava when none is in sight (fill bucket at water, pour, mine)', async () => {
+    const { makeGameData } = await import('../src/harness/gamedata.js');
+    const { Planner } = await import('../src/harness/planner.js');
+    const { createRequire } = await import('node:module');
+    const gd = makeGameData(createRequire(import.meta.url)('minecraft-data')('26.1'));
+    const w = new Set(['lava', 'water', 'crafting_table']);
+    const banned = (k, t) => k === 'find' && t === 'obsidian';
+    const p = new Planner({ gd, present: b => w.has(b), known: () => false, entityNear: () => false, stationNear: s => w.has(s), edgeCost: () => 1, banned });
+    const r = p.plan({ item: 'obsidian', count: 10 }, { bucket: 1, diamond_pickaxe: 1 });
+    assert.ok(r.ok, r.reason);
+    assert.deepEqual(r.steps.map(s => s.action), ['fill', 'pour', 'collect']);
+    assert.equal(r.steps[2].tool, 'diamond_pickaxe');
+});

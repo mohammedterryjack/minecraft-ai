@@ -16,6 +16,7 @@ const gd = makeGameData(reg);
 function sim({ world = ['oak_log', 'stone', 'coal_ore', 'iron_ore', 'diamond_ore', 'obsidian', 'gravel'], animals = ['cow'], failFirst = {} } = {}) {
     const inv = {};
     const near = new Set();   // stations placed
+    const worldExtra = new Set();   // blocks created in the world (obsidian from pour)
     const add = (k, n) => { inv[k] = (inv[k] || 0) + n; if (inv[k] <= 0) delete inv[k]; };
     const fails = { ...failFirst };
     const maybeFail = (key) => { if (fails[key] > 0) { fails[key]--; return true; } return false; };
@@ -57,11 +58,14 @@ function sim({ world = ['oak_log', 'stone', 'coal_ore', 'iron_ore', 'diamond_ore
         find: async () => ({ detail: 'nothing new' }),
         eat: async (b, step) => { add(step.item, -1); b.food = 20; return { detail: 'ate' }; },
         tossJunk: async (b, step) => { for (const i of (step.items || [step])) add(i.item, -i.count); return { detail: 'tossed' }; },
+        fill: async (b, step) => { add(step.uses, -1); add(step.item, 1); return { detail: 'filled' }; },
+        pour: async (b, step) => { worldExtra.add('obsidian'); return { detail: 'poured' }; },
         relocate: async (b, step) => { b.entity.position = b.entity.position.offset(step.dist, 0, 0); return { detail: 'moved' }; },
         shelter: async () => ({ detail: 'ok' }), retreat: async () => ({ detail: 'ok' }),
     };
     const blocks = () => {
         const m = new Map();
+        for (const w of worldExtra) m.set(w, { pos: new Vec3(4, 60, 4), d2: 40 });
         for (const w of world) m.set(w, { pos: new Vec3(5, 60, 5), d2: 50 });
         for (const st of near) m.set(st, { pos: new Vec3(1, 64, 1), d2: 2 });
         return m;
@@ -226,4 +230,13 @@ test('harness memory: evidence is capped so a loop cannot pin p near 1', async (
     m.data.stats['find:y'] = { a: 3000, b: 2, n: 3000, secs: 0, t: Date.now() }; m.save();
     const m2 = new HarnessMemory(dir);
     assert.ok(m2.data.stats['find:y'].a + m2.data.stats['find:y'].b <= MAX_EVIDENCE + 1e-9);
+});
+
+test('harness sim: no natural obsidian -> bucket of water poured on lava, obsidian mined, portal next', { timeout: 60000 }, async () => {
+    const s = sim({ world: ['oak_log', 'stone', 'coal_ore', 'iron_ore', 'diamond_ore', 'gravel', 'lava', 'water'] });
+    let special = null;
+    s.h.opts.specials = { build_nether_portal: { min: 1, fn: async () => { special = 'portal'; return {}; } } };
+    const ok = await runUntil(s, () => special, 400);
+    assert.ok(ok, `portal reached; inv ${JSON.stringify(s.inv)}`);
+    assert.ok(s.inv.obsidian >= 10);
 });
