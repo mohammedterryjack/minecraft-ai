@@ -196,13 +196,17 @@ async function walkAway(bot, dist) {
 
 // ---- fluids: fill a bucket at a source; pour water on lava sources (-> obsidian) ----
 const sleepMs = (ms) => new Promise(r => setTimeout(r, ms));
-function fluidSources(bot, name, r = 5) {
+export function fluidSources(bot, name, r = 5) {
     const def = bot.registry.blocksByName[name]; if (!def) return [];
-    return bot.findBlocks({ matching: def.id, maxDistance: r, count: 40 })
+    return bot.findBlocks({ matching: def.id, maxDistance: r, count: r > 8 ? 400 : 40 })
         .map(p => bot.blockAt(p)).filter(b => b && b.metadata === 0)
         .sort((a, b) => a.position.distanceTo(bot.entity.position) - b.position.distanceTo(bot.entity.position));
 }
 async function approachFluid(bot, name, mem) {
+    // Go to a SOURCE block, not just the nearest fluid: the nearest water is often flowing, and filling/pouring needs
+    // a source within reach (live 02:10: water 2 m away, "no water source within 5", 3x).
+    const src = fluidSources(bot, name, 32)[0];
+    if (src) { await bounded(bot, skills.goToGoal(bot, new pf.goals.GoalNear(src.position.x, src.position.y, src.position.z, name === 'lava' ? 3 : 2)), 60000); return true; }
     const m = await scanNearby(bot, { r: 24, dy: 12 });
     const v = m.get(name);
     const p = v ? v.pos : (mem && mem.knownBlock(name, bot.entity.position, 256, dimOf(bot)));
