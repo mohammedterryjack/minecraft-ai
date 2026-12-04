@@ -57,3 +57,7 @@ RESUME: cd ~/MinecraftBot/mc-helper; deploy = PR via cursor-github, pull in ~/Mi
 - #220 (a986f20c, 1684/0) deployed 00:12: world ops fill/pour (obsidian from water on lava). Live: fill FALSE (died / no water source within 5), then find obsidian TRUE, collecting.
 - 00:11 refused-stop kill inside legacy mode:night_shelter (shelterNow ignores interrupts) -> fix221 turns that mode off under the harness.
 - obsidian parked -> ladder skipped to special:enter_nether ("no nether_portal known") -> fix221 gates specials behind every earlier entry.
+
+## 2026-12-04 00:38 GMT — #221 deployed 00:32
+- Gate + night_shelter mode off live; no kills since. obsidian 6/10 (natural obsidian found at -43,77,10; ~90 s per collect step, unstuck interrupts).
+- fix222 (pending): shelter verdict TRUE only on "shelterNow -> true" (an abandoned shelter was TRUE).

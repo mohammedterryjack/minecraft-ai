@@ -44,7 +44,7 @@ export function verify(step, before, after, run) {
             ok = !!(before.pos && after.pos && before.pos.distanceTo(after.pos) >= (step.dist || 100) / 3); gained = ok ? 1 : 0; break;
         case 'shelter':
             // shelterNow reports whether it enclosed the bot; a false return or lost health is a real failure.
-            ok = !/shelterNow -> false/.test((run && run.output) || '') && after.health >= before.health; break;
+            ok = /shelterNow -> true/.test((run && run.output) || '') && after.health >= before.health; break;   // abandoned = not sheltered
         case 'retreat':
             ok = true; break;   // reflex: the effect is distance from danger, not learned from
         default:
