@@ -36,6 +36,7 @@ async function exploreHop(bot, mem, hop = 40) {
 }
 
 import { scanNearby } from './perception.js';
+import { tierRank } from './gamedata.js';
 import { familyOf, isJunk } from './harness.js';
 
 const dimOf = (bot) => String(bot.game && bot.game.dimension || 'overworld').replace('minecraft:', '');
@@ -93,6 +94,11 @@ export async function actCollect(bot, step, gd) {
     if (tools && tools.length) {
         const held = new Set(bot.inventory.items().map(i => i.name));
         if (!tools.some(t => held.has(t))) return { detail: `TOOL_TIER: no harvest tool for ${target} (needs one of ${tools.slice(0, 3).join(', ')})` };
+        // Hold the best harvest tool before digging (live 00:35: obsidian took ~50 s/block and mode:unstuck cut the
+        // step; with a diamond pickaxe it is ~9 s).
+        const best = tools.filter(t => held.has(t)).sort((a, b) => tierRank(b) - tierRank(a))[0];
+        const it = bot.inventory.items().find(i => i.name === best);
+        if (it && bot.equip) await bot.equip(it, 'hand').catch(() => {});
     }
     let n = step.chance ? Math.ceil(step.count / step.chance) + 1 : step.count;
     if (/_log$/.test(step.item)) n = Math.max(n, 3);   // logs: collect a few at once (each tree trip is costly)

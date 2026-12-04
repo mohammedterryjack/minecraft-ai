@@ -181,6 +181,9 @@ const modes_list = [
             // MC night spans at most 10000 ticks = 500 s (bot.time docs; the 13000-23000 window in
             // modes.js) plus the break-out, so 600 s covers the whole shelter protocol.
             if (sheltering) max_stuck_time = Math.max(max_stuck_time, 600);
+            // harness collect/pour steps dig in place on purpose (obsidian ~9 s/block, several blocks per step); the
+            // harness bounds them itself (step timeouts + interruptible), so unstuck waits longer before cutting them.
+            if (/^harness:(collect|pour|fill|special)/.test(label)) max_stuck_time = Math.max(max_stuck_time, 90);
             if (storing && this.stuck_time > this.max_stuck_time && !this._warnedStoring) { console.log(`[unstuck] not interrupting storage action "${label}" until ${max_stuck_time}s`); this._warnedStoring = true; }
             if (!storing) this._warnedStoring = false;
             if (this.stuck_time > max_stuck_time) {
