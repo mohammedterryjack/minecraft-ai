@@ -13,3 +13,12 @@ test('fix230: only source blocks (metadata 0) count, nearest first, searched wid
     assert.equal(asked.maxDistance, 32);
     assert.deepEqual(s.map(b => b.position.x), [10, 20]);
 });
+
+test('fix231: fill targets only exposed sources within reach', async () => {
+    const { fillCandidates } = await import('../src/harness/actions.js');
+    const cells = { '1,63,0': ['water', 0], '1,64,0': ['obsidian'], '2,63,1': ['water', 0], '2,64,1': ['air'], '9,63,0': ['water', 0], '9,64,0': ['air'] };
+    const bot = { entity: { position: new Vec3(0, 64, 0) }, registry: { blocksByName: { water: { id: 9 } } },
+        findBlocks: () => ['1,63,0', '2,63,1', '9,63,0'].map(k => new Vec3(...k.split(',').map(Number))),
+        blockAt: (p) => { const c = cells[`${p.x},${p.y},${p.z}`] || ['stone']; return { name: c[0], position: p, metadata: c[1], boundingBox: c[0] === 'air' ? 'empty' : 'block' }; } };
+    assert.deepEqual(fillCandidates(bot, 'water').map(b => `${b.position.x},${b.position.z}`), ['2,1']);
+});

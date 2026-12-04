@@ -215,6 +215,11 @@ async function approachFluid(bot, name, mem) {
     await bounded(bot, skills.goToGoal(bot, new pf.goals.GoalNear(p.x, p.y, p.z, 3)), 60000);
     return true;
 }
+export function fillCandidates(bot, name) {
+    return fluidSources(bot, name, 5).filter(b => openAbove(bot, b) && b.position.offset(0.5, 1, 0.5).distanceTo(bot.entity.position.offset(0, 1.62, 0)) <= 4.5);
+}
+function openAbove(bot, b) { const up = bot.blockAt(b.position.offset(0, 1, 0)); return !!up && (up.name === 'air' || up.name === 'cave_air' || up.boundingBox === 'empty'); }
+
 async function useBucketOn(bot, bucketName, target, aimTop = true) {
     const it = bot.inventory.items().find(i => i.name === bucketName);
     if (!it) return false;
@@ -227,10 +232,19 @@ async function useBucketOn(bot, bucketName, target, aimTop = true) {
 
 export async function actFill(bot, step, mem) {
     if (!(await approachFluid(bot, step.block, mem))) return { detail: `NO_TARGET: no ${step.block} known` };
-    const src = fluidSources(bot, step.block, 5)[0];
-    if (!src) return { detail: `NO_TARGET: no ${step.block} source within 5` };
-    await useBucketOn(bot, step.uses || 'bucket', src, false);
-    return { detail: `fill ${step.uses} at ${step.block} ${src.position}` };
+    // A bucket only fills on a source whose top face the bot can see (live 02:35: source at -2,68,100 under a
+    // block, "fill" 2x with no effect). Try exposed sources in reach, nearest first, until the bucket fills.
+    const uses = step.uses || 'bucket';
+    const filled = () => bot.inventory.items().some(i => i.name === step.item);
+    const srcs = fillCandidates(bot, step.block);
+    if (!srcs.length) return { detail: `NO_TARGET: no exposed ${step.block} source in reach` };
+    let tried = 0;
+    for (const src of srcs.slice(0, 4)) {
+        tried++;
+        if (!(await useBucketOn(bot, uses, src, true))) return { detail: `MISSING_INGREDIENT: no ${uses}` };
+        if (filled()) return { detail: `filled ${step.item} at ${src.position}` };
+    }
+    return { detail: `NO_EFFECT: bucket did not fill on ${tried} source(s)` };
 }
 
 // Pour water onto a lava source: the water converts the lava sources it reaches into obsidian; then take the water back.
