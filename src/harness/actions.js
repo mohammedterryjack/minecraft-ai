@@ -104,7 +104,8 @@ export function lavaSideCells(bot, blockName) {
     if (!b) return [];
     const out = [];
     for (const p of bot.findBlocks({ matching: b.id, maxDistance: 32, count: 128 })) {
-        for (const [dx, dy, dz] of [[0,1,0],[1,0,0],[-1,0,0],[0,0,1],[0,0,-1]]) {
+        // fix233: lava BELOW too: the drop falls into it and burns (live 03:10: obsidian made by pouring sat on lava).
+        for (const [dx, dy, dz] of [[0,1,0],[1,0,0],[-1,0,0],[0,0,1],[0,0,-1],[0,-1,0]]) {
             const n = bot.blockAt(p.offset(dx, dy, dz));
             if (n && (n.name === 'lava' || n.name === 'flowing_lava')) { out.push(p); break; }
         }
@@ -155,6 +156,14 @@ export async function actCollect(bot, step, gd) {
     const countOf = () => bot.inventory.items().filter(i => i.name === step.item).reduce((a, i) => a + i.count, 0);
     const before = countOf();
     let ok = false;
+    // fix233: a target already in reach is dug where it is, without pathfinding (live 03:00-03:12: obsidian 4-5
+    // blocks away across a lava pool; collectBlock's path search ran 90 s each time until unstuck cut it).
+    const blk = first && bot.blockAt ? bot.blockAt(first) : null;
+    if (blk && bot.dig && bot.canDigBlock && bot.entity.position.offset(0, 1.62, 0).distanceTo(first.offset(0.5, 0.5, 0.5)) <= 4.5 && bot.canDigBlock(blk)) {
+        try { await bot.dig(blk, true); ok = true; } catch (e) { ok = false; }
+        await pickupUseful(bot, step.item).catch(() => {});
+        if (countOf() > before || n <= 1) { if (countOf() <= before) markUnreachable(target, first); return { detail: `dug ${target} in reach at ${first} -> ${countOf() > before}` }; }
+    }
     try { ok = await skills.collectBlock(bot, target, Math.min(n, 16), exclude.length ? exclude : null); }
     finally { if (first && countOf() <= before) markUnreachable(target, first); }
     await pickupUseful(bot, step.item).catch(() => {});
@@ -250,6 +259,7 @@ async function useBucketOn(bot, bucketName, target, aimTop = true) {
     if (!it) return false;
     await bot.equip(it, 'hand');
     await bot.lookAt(target.position.offset(0.5, aimTop ? 1 : 0.5, 0.5), true);
+    await sleepMs(150);   // let the look reach the server before the use (the server raycasts from its own view)
     bot.activateItem();
     await sleepMs(600);
     return true;
@@ -266,7 +276,8 @@ export async function actFill(bot, step, mem) {
     let tried = 0;
     for (const src of srcs.slice(0, 4)) {
         tried++;
-        if (!(await useBucketOn(bot, uses, src, true))) return { detail: `MISSING_INGREDIENT: no ${uses}` };
+        // Aim at the block centre (as before fix231; aiming at the top face filled nothing live 03:18 x4).
+        if (!(await useBucketOn(bot, uses, src, false))) return { detail: `MISSING_INGREDIENT: no ${uses}` };
         if (filled()) return { detail: `filled ${step.item} at ${src.position}` };
     }
     return { detail: `NO_EFFECT: bucket did not fill on ${tried} source(s)` };
@@ -275,7 +286,9 @@ export async function actFill(bot, step, mem) {
 // Pour water onto a lava source: the water converts the lava sources it reaches into obsidian; then take the water back.
 export async function actPour(bot, step, mem) {
     if (!(await approachFluid(bot, 'lava', mem))) return { detail: 'NO_TARGET: no lava known' };
-    const lava = fluidSources(bot, 'lava', 5).filter(b => { const up = bot.blockAt(b.position.offset(0, 1, 0)); return up && (up.name === 'air' || up.name === 'cave_air'); });
+    // Open above, and not lava below (fix233): obsidian made over deeper lava cannot be mined without its drop
+    // falling into the lava, so pour where the source sits on solid ground (pool edges, shallow parts).
+    const lava = fluidSources(bot, 'lava', 5).filter(b => { const up = bot.blockAt(b.position.offset(0, 1, 0)); const dn = bot.blockAt(b.position.offset(0, -1, 0)); return up && (up.name === 'air' || up.name === 'cave_air') && !(dn && /lava/.test(dn.name)); });
     if (!lava.length) return { detail: 'NO_TARGET: no open lava source within 5' };
     const target = lava[0];
     if (!(await useBucketOn(bot, 'water_bucket', target, true))) return { detail: 'MISSING_INGREDIENT: no water_bucket' };

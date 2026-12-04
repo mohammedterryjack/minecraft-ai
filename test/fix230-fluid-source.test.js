@@ -31,3 +31,16 @@ test('fix232: a block the collect step could not get is skipped for a while', as
     await new Promise(r => setTimeout(r, 80));
     assert.equal(unreachableCells('obsidian').length, 0);
 });
+
+test('fix233: a collect target in reach is dug directly (no pathfinding); lava below excludes a target', async () => {
+    const { actCollect, lavaSideCells } = await import('../src/harness/actions.js');
+    const inv = [];
+    const at = { '2,64,0': 'obsidian', '2,63,0': 'stone', '9,64,0': 'obsidian', '9,63,0': 'lava' };
+    const blockAt = (p) => ({ name: at[`${p.x},${p.y},${p.z}`] || 'air', position: p, boundingBox: 'block' });
+    const bot = { entity: { position: new Vec3(0, 64, 0) }, registry: { blocksByName: { obsidian: { id: 5 }, nether_portal: { id: 6 }, end_portal: { id: 7 } } },
+        findBlocks: (o) => (o.matching === 5 ? [new Vec3(2, 64, 0), new Vec3(9, 64, 0)] : []), blockAt,
+        inventory: { items: () => inv }, canDigBlock: () => true, dig: async () => { inv.push({ name: 'obsidian', count: 1 }); }, equip: async () => {} };
+    assert.deepEqual(lavaSideCells(bot, 'obsidian').map(p => p.x), [9]);
+    const r = await actCollect(bot, { action: 'collect', block: 'obsidian', item: 'obsidian', count: 1 }, { harvestTools: () => null });
+    assert.match(r.detail, /dug obsidian in reach at \(2, 64, 0\) -> true/);
+});
