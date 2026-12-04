@@ -147,9 +147,15 @@ export function buildPrompt(h, state, options, { recent = [], goalLine = '' } = 
 export function parseChoice(text, options) {
     const s = String(text || '').replace(/<think>[\s\S]*?<\/think>/g, '');
     const m = s.match(/\{[^{}]*\}/);
-    if (!m) return { error: 'no JSON object' };
     let j;
-    try { j = JSON.parse(m[0]); } catch (e) { return { error: 'bad JSON' }; }
+    if (m) { try { j = JSON.parse(m[0]); } catch (e) { j = null; } }
+    if (!j) {
+        // A reply cut off mid-reason (live 02:46: '{"id": 1, "reason": "Water is 2m away; ...' with no closing brace)
+        // still names a legal id up front; take the id, keep what there is of the reason.
+        const t = s.match(/\{\s*"id"\s*:\s*(\d+)\s*(?:,\s*"reason"\s*:\s*"([^"]*))?/);
+        if (!t) return { error: m ? 'bad JSON' : 'no JSON object' };
+        j = { id: Number(t[1]), reason: (t[2] || '') + ' …' };
+    }
     const id = Number(j.id);
     if (!Number.isInteger(id)) return { error: 'id not an integer' };
     const option = options.find(o => o.id === id);

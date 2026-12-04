@@ -112,6 +112,23 @@ export function lavaSideCells(bot, blockName) {
     return out;
 }
 
+const UNREACHABLE = new Map();   // "block@x,y,z" -> until
+export function markUnreachable(block, pos, ms = 10 * 60 * 1000) { UNREACHABLE.set(`${block}@${pos.x},${pos.y},${pos.z}`, { pos, until: Date.now() + ms }); }
+export function unreachableCells(block) {
+    const out = [];
+    for (const [k, v] of UNREACHABLE) {
+        if (v.until < Date.now()) { UNREACHABLE.delete(k); continue; }
+        if (k.startsWith(block + '@')) out.push(v.pos);
+    }
+    return out;
+}
+function nearestNotExcluded(bot, block, exclude) {
+    if (!bot.findBlocks || !bot.registry) return null;
+    const b = bot.registry.blocksByName[block]; if (!b) return null;
+    const ex = new Set(exclude.map(p => `${p.x},${p.y},${p.z}`));
+    return bot.findBlocks({ matching: b.id, maxDistance: 64, count: 64 }).find(p => !ex.has(`${p.x},${p.y},${p.z}`)) || null;
+}
+
 export async function actCollect(bot, step, gd) {
     // A chance drop (gravel -> flint) is collected by digging the block itself, enough times to expect the count.
     // Always the block the planner chose (exact variant, e.g. deepslate_coal_ore), never the item name.
@@ -131,10 +148,17 @@ export async function actCollect(bot, step, gd) {
     let n = step.chance ? Math.ceil(step.count / step.chance) + 1 : step.count;
     if (/_log$/.test(step.item)) n = Math.max(n, 3);   // logs: collect a few at once (each tree trip is costly)
     if (step.item === 'cobblestone') n = Math.max(n, 3);
-    const exclude = [...(portalFrameCells(bot, target) || []), ...lavaSideCells(bot, target)];
-    const ok = await skills.collectBlock(bot, target, Math.min(n, 16), exclude.length ? exclude : null);
+    const exclude = [...(portalFrameCells(bot, target) || []), ...lavaSideCells(bot, target), ...unreachableCells(target)];
+    // The block collectBlock will go for (nearest not excluded): if the step gains nothing, that block is skipped for
+    // 10 min (live 02:45-02:52: "collect 1 obsidian" 4x on the same unreachable block, 90-100 s each, cut by unstuck).
+    const first = nearestNotExcluded(bot, target, exclude);
+    const countOf = () => bot.inventory.items().filter(i => i.name === step.item).reduce((a, i) => a + i.count, 0);
+    const before = countOf();
+    let ok = false;
+    try { ok = await skills.collectBlock(bot, target, Math.min(n, 16), exclude.length ? exclude : null); }
+    finally { if (first && countOf() <= before) markUnreachable(target, first); }
     await pickupUseful(bot, step.item).catch(() => {});
-    return { detail: `collectBlock(${target}, ${Math.min(n, 16)}) -> ${ok}` };
+    return { detail: `collectBlock(${target}, ${Math.min(n, 16)}) -> ${ok}${first && countOf() <= before ? `; skipping ${target} at ${first} for 10 min` : ''}` };
 }
 
 export async function actCraft(bot, step) {
@@ -205,7 +229,8 @@ export function fluidSources(bot, name, r = 5) {
 async function approachFluid(bot, name, mem) {
     // Go to a SOURCE block, not just the nearest fluid: the nearest water is often flowing, and filling/pouring needs
     // a source within reach (live 02:10: water 2 m away, "no water source within 5", 3x).
-    const src = fluidSources(bot, name, 32)[0];
+    const all = fluidSources(bot, name, 32);
+    const src = all.find(b => openAbove(bot, b)) || all[0];   // an exposed source can be filled/poured on (fix232)
     if (src) { await bounded(bot, skills.goToGoal(bot, new pf.goals.GoalNear(src.position.x, src.position.y, src.position.z, name === 'lava' ? 3 : 2)), 60000); return true; }
     const m = await scanNearby(bot, { r: 24, dy: 12 });
     const v = m.get(name);
