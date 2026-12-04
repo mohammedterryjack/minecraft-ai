@@ -118,3 +118,4 @@ RESUME: cd ~/MinecraftBot/mc-helper; deploy = PR via cursor-github, pull in ~/Mi
 ## 2026-12-04 03:20 GMT — fix233: dig in-reach targets directly; no obsidian over lava
 - Live 03:00-03:12: collect obsidian ran 90 s x3 (collectBlock path search across a lava pool, "GoalChanged" when unstuck cut it); the obsidian was poured on lava with lava under it, so its drop would burn anyway.
 - actCollect digs a target within reach (4.5) directly; collect targets with lava below are excluded too; pour only on lava sources with solid ground below.
+- fill aimed at the top face filled nothing on 4 sources (live 03:18): back to aiming at the block centre, with a 150 ms pause after the look before using the bucket.

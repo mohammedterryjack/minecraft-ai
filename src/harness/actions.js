@@ -259,6 +259,7 @@ async function useBucketOn(bot, bucketName, target, aimTop = true) {
     if (!it) return false;
     await bot.equip(it, 'hand');
     await bot.lookAt(target.position.offset(0.5, aimTop ? 1 : 0.5, 0.5), true);
+    await sleepMs(150);   // let the look reach the server before the use (the server raycasts from its own view)
     bot.activateItem();
     await sleepMs(600);
     return true;
@@ -275,7 +276,8 @@ export async function actFill(bot, step, mem) {
     let tried = 0;
     for (const src of srcs.slice(0, 4)) {
         tried++;
-        if (!(await useBucketOn(bot, uses, src, true))) return { detail: `MISSING_INGREDIENT: no ${uses}` };
+        // Aim at the block centre (as before fix231; aiming at the top face filled nothing live 03:18 x4).
+        if (!(await useBucketOn(bot, uses, src, false))) return { detail: `MISSING_INGREDIENT: no ${uses}` };
         if (filled()) return { detail: `filled ${step.item} at ${src.position}` };
     }
     return { detail: `NO_EFFECT: bucket did not fill on ${tried} source(s)` };
