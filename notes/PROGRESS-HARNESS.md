@@ -102,3 +102,6 @@ RESUME: cd ~/MinecraftBot/mc-helper; deploy = PR via cursor-github, pull in ~/Mi
 
 ## 2026-12-04 02:15 GMT — fix229: hurt with no food -> get food first
 - Live 02:05: health 3.3, food 15, only raw kelp; health cannot regenerate below food 18, and the hint stayed on the ladder (obsidian). Now health <= 8 with no edible food -> hunt an animal in sight or the food goal; the LLM option list also offers the first step toward food whenever there is nothing to eat.
+
+## 2026-12-04 02:20 GMT — fix230: fill/pour approach a fluid SOURCE
+- Live 02:10: "fill bucket with water: NO_TARGET no water source within 5" 3x with water 2 m away: approachFluid walked to the nearest water block (flowing), and no source was within 5 of it. Now it walks to the nearest source block within 32 (metadata 0), falling back to the old scan/memory.
