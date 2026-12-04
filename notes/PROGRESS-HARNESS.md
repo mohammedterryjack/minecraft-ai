@@ -109,3 +109,7 @@ RESUME: cd ~/MinecraftBot/mc-helper; deploy = PR via cursor-github, pull in ~/Mi
 ## 2026-12-04 02:45 GMT — #230 deployed 02:40; fix231: bucket fill only on exposed sources
 - Live 02:35: LLM-chosen pour made obsidian (TRUE x2), then "fill bucket with water" failed 2x at a source covered by a block. Fill now tries exposed sources (air above) within 4.5 of the eyes, aiming at the top face, up to 4, and checks the bucket actually filled.
 - LLM stats at 02:30: 60 decisions, 0 fallback, avg ~1.9 s; verified TRUE 22 / FALSE 11.
+
+## 2026-12-04 02:55 GMT — fix232: skip collect targets that yield nothing; tolerate cut-off LLM JSON
+- Live 02:45-02:52: LLM chose "collect 1 obsidian" (the hint) 4x; each ran 90-100 s on the same unreachable block and was cut by unstuck. actCollect now notes the block collectBlock goes for and, if the step gains nothing, excludes it for 10 min, so the next try goes elsewhere.
+- One fallback at 02:46: the model's JSON was cut mid-reason. parseChoice now accepts a leading {"id": n, "reason": "... when n is legal.

@@ -22,3 +22,12 @@ test('fix231: fill targets only exposed sources within reach', async () => {
         blockAt: (p) => { const c = cells[`${p.x},${p.y},${p.z}`] || ['stone']; return { name: c[0], position: p, metadata: c[1], boundingBox: c[0] === 'air' ? 'empty' : 'block' }; } };
     assert.deepEqual(fillCandidates(bot, 'water').map(b => `${b.position.x},${b.position.z}`), ['2,1']);
 });
+
+test('fix232: a block the collect step could not get is skipped for a while', async () => {
+    const { markUnreachable, unreachableCells } = await import('../src/harness/actions.js');
+    markUnreachable('obsidian', new Vec3(1, 2, 3), 60);
+    assert.equal(unreachableCells('obsidian').length, 1);
+    assert.equal(unreachableCells('stone').length, 0);
+    await new Promise(r => setTimeout(r, 80));
+    assert.equal(unreachableCells('obsidian').length, 0);
+});

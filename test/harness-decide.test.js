@@ -8,6 +8,9 @@ test('decide: strict JSON parsing against the legal set', () => {
     assert.equal(parseChoice('{"id": 2, "reason": "explore"}', opts).option.id, 2);
     assert.equal(parseChoice('<think>hmm {"id":1}</think> {"id": 1, "reason": "plan"}', opts).option.id, 1);
     assert.ok(parseChoice('{"id": 3}', opts).error);
+    const cut = parseChoice('{"id": 2, "reason": "Water is 2m away; retry fill bucket (p=0.20) to generate mo', opts);
+    assert.equal(cut.option.id, 2); assert.match(cut.reason, /Water is 2m away/);
+    assert.ok(parseChoice('{"id": 7, "reason": "cut', opts).error);
     assert.ok(parseChoice('take 2', opts).error);
     assert.ok(parseChoice('{"id": "two"}', opts).error);
 });
