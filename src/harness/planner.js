@@ -56,6 +56,7 @@ export class Planner {
         const smelt = this._smeltOption(item, deficit, sim, st, depth); if (smelt) options.push(smelt);
         const kill = this._killOption(item, deficit, sim, st, depth); if (kill) options.push(kill);
         const wop = this._worldOption(item, deficit, sim, st, depth); if (wop) options.push(wop);
+        const cast = this._castOption(item, deficit, sim, st, depth); if (cast) options.push(cast);
         if (options.length === 0) { if (!this.lastReason) this.lastReason = `no source for ${item}`; return null; }
         options.sort((a, b) => a.cost - b.cost);
         const best = options[0];
@@ -230,8 +231,33 @@ export class Planner {
         if (!tool) return null;
         replaceInto(sim, tool.sim); steps.push(...tool.steps); cost += tool.cost;
         cost += 6 * this.ctx.edgeCost('pour', op.block) + 4 * deficit;
+        // No lava in sight that a pour would accept (solid floor, open top): pouring here only fails (live 03:45 x6).
+        if (this.ctx.pourable && !this.ctx.pourable()) cost += 30;
         steps.push({ action: 'pour', block: op.block, item, uses: op.uses, count: deficit });
         steps.push({ action: 'collect', block: item, item, count: deficit, tool: tool.tool });
+        sim[item] = (sim[item] || 0) + deficit;
+        return { cost, steps, sim };
+    }
+
+    // Cast obsidian at a safe site: dig a 1-deep hole in the floor, empty a lava bucket into it, pour water on it, take the
+    // water back, mine the obsidian. Works with any exposed lava (even over deep lava) and keeps the drop on solid
+    // ground. One obsidian per cast; the harness replans after each step, so a small deficit is enough.
+    _castOption(item, deficit, sim0, stack, depth) {
+        if (item !== 'obsidian' || deficit > 3 || this.ctx.banned('cast', 'obsidian')) return null;
+        const sim = { ...sim0 };
+        const steps = []; let cost = 0;
+        for (const need of ['water_bucket', 'lava_bucket']) {
+            const t = this._need(need, 1, sim, stack, depth + 1);
+            if (!t) return null;
+            replaceInto(sim, t.sim); steps.push(...t.steps); cost += t.cost;
+        }
+        const tool = this._toolFor(item, sim, stack, depth);
+        if (!tool) return null;
+        replaceInto(sim, tool.sim); steps.push(...tool.steps); cost += tool.cost;
+        cost += 10 * this.ctx.edgeCost('cast', 'obsidian') + 4;
+        steps.push({ action: 'cast', block: 'lava', item, count: 1 });
+        steps.push({ action: 'collect', block: item, item, count: 1, tool: tool.tool });
+        sim.lava_bucket = (sim.lava_bucket || 0) - 1; sim.bucket = (sim.bucket || 0) + 1;
         sim[item] = (sim[item] || 0) + deficit;
         return { cost, steps, sim };
     }

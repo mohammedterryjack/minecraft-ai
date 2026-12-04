@@ -37,6 +37,7 @@ export function stepEffect(step) {
         case 'equip': return `wear/hold ${step.item}`;
         case 'leaveDim': return `leave dimension ${step.target}`;
         case 'surface': return 'swim up for air and get onto dry land';
+        case 'cast': return 'make 1 obsidian safely: empty the lava bucket into a dug hole, pour water on it, take the water back';
         case 'recover': return 'walk back to where you died and pick up the dropped items (they vanish ~5 min after death)';
         default: return step.action;
     }

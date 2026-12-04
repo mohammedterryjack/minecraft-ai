@@ -145,3 +145,27 @@ test('fix237: unseen common terrain (logs) is cheaper to find than rare blocks (
     assert.ok(findCost('oak_log', false) < findCost('bamboo', false));
     assert.equal(findCost('bamboo', true), 8);
 });
+
+test('fix238: no pourable lava in sight -> the 10th obsidian is cast (craft bucket, fill lava, cast, mine)', async () => {
+    const { makeGameData } = await import('../src/harness/gamedata.js');
+    const { Planner } = await import('../src/harness/planner.js');
+    const { createRequire } = await import('node:module');
+    const gd = makeGameData(createRequire(import.meta.url)('minecraft-data')('26.1'));
+    const w = new Set(['lava', 'water', 'crafting_table']);
+    const banned = (k, t) => k === 'find' && t === 'obsidian';
+    const mkp = (pourable) => new Planner({ gd, present: b => w.has(b), known: () => false, entityNear: () => false, stationNear: s => w.has(s), edgeCost: () => 1, banned, pourable: () => pourable });
+    const inv = { water_bucket: 1, iron_ingot: 3, diamond_pickaxe: 1, obsidian: 9 };
+    const r = mkp(false).plan({ item: 'obsidian', count: 10 }, inv);
+    assert.ok(r.ok, r.reason);
+    assert.deepEqual(r.steps.map(s => s.action), ['craft', 'fill', 'cast', 'collect']);
+    assert.equal(r.steps[1].item, 'lava_bucket');
+    const r2 = mkp(true).plan({ item: 'obsidian', count: 10 }, inv);
+    assert.deepEqual(r2.steps.map(s => s.action), ['pour', 'collect']);
+});
+
+test('fix238: cobblestone reserve is kept when tossing', async () => {
+    const { junkToToss, BUILD_RESERVE } = await import('../src/harness/harness.js');
+    assert.ok(BUILD_RESERVE >= 32);
+    assert.equal(junkToToss({ cobblestone: 50 }), null);
+    assert.deepEqual(junkToToss({ cobblestone: 100 }), { item: 'cobblestone', count: 100 - BUILD_RESERVE });
+});

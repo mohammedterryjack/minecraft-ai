@@ -35,6 +35,7 @@ export function verify(step, before, after, run) {
         case 'tossJunk':
             // Verified after the walk-away: the tossed items must still be gone (not re-collected).
             ok = (step.items || [{ item: step.item }]).every(i => gain(i.item) < 0); break;
+        case 'cast':
         case 'pour':
             ok = !!(after.sees && after.sees('block', 'obsidian')); gained = ok ? 1 : 0; break;
         case 'equip':

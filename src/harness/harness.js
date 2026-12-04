@@ -12,7 +12,7 @@ import { makeGameData } from './gamedata.js';
 import { Planner } from './planner.js';
 import { HarnessMemory } from './memory.js';
 import { nextLadderGoal, ladderDone, LADDER, NIGHT, entryKey } from './curriculum.js';
-import { ACTIONS, TIMEOUT_MIN, nearestBlock, nearestEntity } from './actions.js';
+import { ACTIONS, TIMEOUT_MIN, nearestBlock, nearestEntity, fluidSources, pourable } from './actions.js';
 import { verify } from './verify.js';
 import { buildOptions, decide } from './decide.js';
 import settings from '../agent/settings.js';
@@ -213,6 +213,8 @@ export class Harness {
             sees: (kind, target) => kind === 'entity' ? ents.has(target) : (/_log$/.test(target) ? withinFamily(target, 48) : within(target, 48)),
         };
         st.gearNext = (() => { try { return gearToEquip(bot); } catch (e) { return null; } })();
+        let pl = null;
+        st.pourableLava = () => { if (pl === null) { try { pl = fluidSources(bot, 'lava', 32).some(b => pourable(bot, b)); } catch (e) { pl = true; } } return pl; };
         st.death = deathInfo(this.mem.data.lastDeath, st);
         if (!(typeof st.health === 'number' && st.health <= 0)) this._lastSeen = { inv: { ...st.inv }, pos: here.clone(), dim };
         st.specialDone = (name) => !!(SPECIAL_DONE[name] && SPECIAL_DONE[name](st, mem));
@@ -242,6 +244,7 @@ export class Harness {
             gd: this.gd, present: state.present, known: state.known, entityNear: state.entityNear,
             stationNear: state.stationNear, banned: (k, t) => this._banned(k, t),
             edgeCost: (k, t) => this.mem.edgeCost(k, t),
+            pourable: state.pourableLava ? () => state.pourableLava() : undefined,
         });
     }
 
@@ -564,12 +567,14 @@ export function junkBatch(inv, slots) {
 }
 export function isJunk(name) { return !KEEP.test(name); }
 
+// Building blocks kept for shelters/pillars/bridges: never toss cobblestone below this (rest is junk when full).
+export const BUILD_RESERVE = 64;
 export function junkToToss(inv) {
     let best = null;
     for (const [item, count] of Object.entries(inv)) {
         if (!count) continue;
         if (KEEP.test(item)) {
-            if (item === 'cobblestone' && count > 64) { const c = count - 64; if (!best || c > best.count) best = { item, count: c }; }
+            if (item === 'cobblestone' && count > BUILD_RESERVE) { const c = count - BUILD_RESERVE; if (!best || c > best.count) best = { item, count: c }; }
             continue;
         }
         if (!best || count > best.count) best = { item, count };
@@ -601,6 +606,7 @@ export function stepLabel(step) {
         case 'fill': return `fill ${step.uses || 'bucket'} with ${step.block}`;
         case 'pour': return `pour water on lava for ${step.count} obsidian`;
         case 'relocate': return `relocate ${step.dist} blocks (${step.target})`;
+        case 'cast': return 'cast 1 obsidian (lava bucket into a dug hole, water on top)';
         case 'recover': return `recover items at death point ${step.pos ? `${step.pos.x},${step.pos.y},${step.pos.z}` : ''}`.trim();
         default: return `${step.action} ${step.target || ''}`.trim();
     }
