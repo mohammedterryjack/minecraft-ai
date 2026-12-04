@@ -280,3 +280,25 @@ test('fix229: badly hurt with no food -> food comes before the ladder', { timeou
     await s.h.step();
     assert.ok(s.inv.beef > 0, `hunted the cow in sight: ${JSON.stringify(s.inv)}`);
 });
+
+test('fix235: head under water with air running down -> surface first, as a reflex (no LLM call)', { timeout: 30000 }, async () => {
+    const s = sim();
+    let asked = 0, surfaced = 0;
+    s.h.opts.model = { sendRequest: async () => { asked++; return '{"id": 1, "reason": "x"}'; } };
+    s.h.actions.surface = async () => { surfaced++; return { detail: 'up' }; };
+    s.bot.oxygenLevel = 8;
+    s.bot.blockAt = (p) => ({ name: p.y > 65 ? 'water' : 'stone', boundingBox: 'block', position: p });
+    await s.h.step();
+    assert.equal(surfaced, 1); assert.equal(asked, 0);
+});
+
+test('fix235: a mode that starts while the LLM decides is not interrupted by the step', { timeout: 30000 }, async () => {
+    const s = sim();
+    let idle = true, ran = 0;
+    s.h.agent.isIdle = () => idle;
+    s.h.opts.model = { sendRequest: async () => { idle = false; return '{"id": 1, "reason": "x"}'; } };
+    const orig = s.h.agent.actions.runAction;
+    s.h.agent.actions.runAction = async (...a) => { ran++; return orig(...a); };
+    await s.h.step();
+    assert.equal(ran, 0, 'step skipped because a mode took over');
+});

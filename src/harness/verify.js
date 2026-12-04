@@ -40,6 +40,8 @@ export function verify(step, before, after, run) {
         case 'equip':
             // Verified by the slot, not the text: the item is no longer in gearToEquip's list (worn).
             ok = !!(after.gearNext !== undefined && after.gearNext !== step.item); break;
+        case 'surface':
+            ok = !after.headInWater; gained = ok ? 1 : 0; break;
         case 'leaveDim':
             ok = after.dim !== step.target; gained = ok ? 1 : 0; break;
         case 'relocate':

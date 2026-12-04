@@ -185,6 +185,8 @@ export class Harness {
             inv: this.opts.inventoryOf ? this.opts.inventoryOf(bot) : world.getInventoryCounts(bot),
             pos: here.clone(),
             food: bot.food, health: bot.health,
+            oxygen: typeof bot.oxygenLevel === 'number' ? bot.oxygenLevel : 20,
+            headInWater: (() => { try { const b = bot.blockAt(here.offset(0, 1.62, 0)); return !!b && (b.name === 'water' || b.name === 'bubble_column' || !!(b.getProperties && b.getProperties().waterlogged)); } catch (e) { return false; } })(),
             time: bot.time ? bot.time.timeOfDay : 0,
             dim, scanMs,
             emptySlots: bot.inventory.emptySlotCount(),
@@ -204,7 +206,7 @@ export class Harness {
     }
 
     _pushRecent(r) {
-        this.recent.push(r); if (this.recent.length > 8) this.recent.shift();
+        r.t = Date.now(); this.recent.push(r); if (this.recent.length > 30) this.recent.shift();
         // Learning: which LLM choices worked (verified), next to the planner fallback's record.
         const L = this.mem.data.llm || (this.mem.data.llm = { llm: 0, fallback: 0, msSum: 0, msN: 0, ok: {}, fail: {} });
         const bucket = r.verdict === 'TRUE' ? L.ok : r.verdict === 'FALSE' ? L.fail : null;
@@ -235,6 +237,9 @@ export class Harness {
         // mined or placed there (adventure mode, interaction range -1e6) and the floor is an invisible barrier
         // plane at y 32 — the "walking on air" Mo saw at 01:15. Leave first (abh:void exits on sneak).
         if (state.dim && !VANILLA_DIMS.includes(state.dim)) return { step: { action: 'leaveDim', target: state.dim }, why: `in datapack dimension ${state.dim}` };
+        // Breath: head under water and air running down -> get out of the water before anything else (drowning was the
+        // most common death on 3-4 Dec; the old reflex only fires at half air and harness steps could cut it).
+        if (state.headInWater && state.oxygen < 16) return { step: { action: 'surface', target: 'air' }, why: `under water, air ${state.oxygen}/20` };
         const hostile = Object.values(bot.entities).find(e => e && e.name && HOSTILE.test(e.name) && e.position && e.position.distanceTo(bot.entity.position) < 8);
         if (state.health <= 6 && hostile) return { step: { action: 'retreat', target: hostile.name }, why: `health ${state.health}, ${hostile.name} near` };
         // Health only regenerates with food >= 18: when hurt, top up food so health comes back (live 01:35: health 4,
@@ -358,7 +363,10 @@ export class Harness {
             plan = r.steps; step = plan[0];
         }
         this.lastBy = 'planner';
-        if (this.decision === 'llm') {
+        // Reflexes (out of air, about to die with a mob near) are not deliberated: a human just does them.
+        const reflex = step && ['surface', 'retreat'].includes(step.action);
+        if (reflex) console.log(`[harness] DECIDE reflex ${stepLabel(step)} — ${why} (0 ms, no LLM)`);
+        if (this.decision === 'llm' && !reflex) {
             // The agent chooses: the planner's step (or survival step / special) is only the [hint] among legal actions.
             const hint = goal.special ? { special: goal.special, goalKey: goal.key, travelTo: goal.travelTo } : { step, goalKey: goal.key };
             const options = buildOptions(this, state, hint, { stepLabel, stepTarget });
@@ -379,6 +387,10 @@ export class Harness {
                 else { step = o.step; plan = [step]; goal = { key: o.goalKey || `llm:${o.label}`, item: step.item || step.target }; }
             } else if (d.by === 'llm') why = `${why}; LLM: ${reason}`;
         }
+        // A mode (self_preservation surfacing, self_defense, ...) may have started while the LLM was thinking; starting
+        // the step now would interrupt it (live 03:18: "harness:fill bucket trying to interrupt mode:self_preservation"
+        // while drowning, then death). Reflexes win: skip this step and decide again when idle.
+        if (this.agent.isIdle && !this.agent.isIdle()) { console.log(`[harness] a mode took over while deciding; skipping ${goal.special ? 'special ' + goal.special : stepLabel(step)}`); return; }
         if (goal.special) { await this._runSpecial(goal, state, why); return; }
         const label = stepLabel(step);
         console.log(`[harness] goal ${goal.key} (${why}); plan ${plan.length ? plan.map(stepLabel).join(' > ') : label}; doing ${label}`);
@@ -400,7 +412,7 @@ export class Harness {
         const learnable = !['shelter', 'retreat', 'relocate', 'equip'].includes(step.action);
         if (learnable) this.mem.record(step.action, target, v.verdict, secs);
         const out = String(run.message || '').replace(/\s+/g, ' ').slice(-240);
-        this._pushRecent({ label, verdict: v.verdict, failure: v.failure, secs: Math.round(secs), by: this.lastBy });
+        this._pushRecent({ label, verdict: v.verdict, failure: v.failure, secs: Math.round(secs), by: this.lastBy, detail: String(detail || '').slice(0, 90), pos: state.pos ? state.pos.clone() : null });
         console.log(`[harness] VERIFY ${label}: ${v.verdict}${v.failure ? ' ' + v.failure : ''}${run.interrupted && run.interruptedBy ? ' by ' + String(run.interruptedBy.by || run.interruptedBy.kind || run.interruptedBy) : ''} gained ${v.gained} in ${secs.toFixed(1)}s; p=${this.mem.successRate(step.action, target).toFixed(2)}; ${detail}`);
         this.mem.logEvent('actions', { goal: goal.key, action: step.action, target, verdict: v.verdict, failure: v.failure, gained: v.gained, secs: Math.round(secs), pos: fmtPos(state.pos), detail, out });
         const sk = `${goal.key}|${label}`;
@@ -463,7 +475,7 @@ export class Harness {
             : goal.special === 'go_overworld' ? after.dim === 'overworld' : after.specialDone(goal.special);
         const verdict = done ? 'TRUE' : (run.interrupted && !run.timedout ? 'UNKNOWN' : 'FALSE');
         this.mem.record('special', goal.special, verdict, secs);
-        this._pushRecent({ label, verdict, failure: null, secs: Math.round(secs), by: this.lastBy });
+        this._pushRecent({ label, verdict, failure: null, secs: Math.round(secs), by: this.lastBy, detail: String(detail || '').slice(0, 90), pos: state && state.pos ? state.pos.clone() : null });
         console.log(`[harness] VERIFY ${label}: ${verdict} gained ${done ? 1 : 0} in ${secs.toFixed(1)}s; p=${this.mem.successRate('special', goal.special).toFixed(2)}; ${detail}`);
         this.mem.logEvent('actions', { goal: goal.key, action: 'special', target: goal.special, verdict, secs: Math.round(secs), pos: fmtPos(state.pos), detail });
         if (!done) {
