@@ -100,3 +100,22 @@ Sim tests that cover the whole ladder: `node --test test/harness-*.test.js` (~5 
   file lists identical, 0 failures.
 - Rollback: settings.js decision:'planner' (harness without LLM) or brain:'legacy'; then
   launchctl bootout/bootstrap com.mo.icefox. Copy of this note: /workspace/hermes-handover-harness.md (box).
+
+## Update 2026-12-04 ~11:45 GMT (Hermes maintainer session 2, PR #243 deployed)
+- PR #243 (fix243) merged + deployed (boot from ~11:31 GMT): burn-in-lava no longer loops
+  `placeBlock('water_bucket', own cell)` (that call could never succeed — fix134 guard — and
+  shadowed escapeLava; it caused ≥5 nether deaths incl. the two on the portal-exit lava ledges
+  (-23,87,x)/(-10,69,x) and the post-respawn wander/NO_TARGET thrash). Burn in lava/fire now
+  always flees (escapeLava toward lastSafe **only on the same dimension**, else up-and-forward;
+  fire → nearest water / moveAway(5)). Test: test/fix243-burn-escape.test.js (3 cases, ~12 s).
+- Post-deploy observation (~10 min): zero own-cell place failures; self_preservation still
+  interrupts (it flees now, bounded ~4 s) and the bot heals + re-enters; the remaining nether
+  deaths are the KNOWN GAP (nether = hostile lava world with no nether-side survival layer:
+  landings at y83-84 basalt-delta/lava-ledge; escapeLava 4 s cap can't cross a lava sea and
+  there is no safe stand to run to right after entry). Next candidate if deaths keep
+  repeating: make `enter_nether` verify/choose the nether-side exit cell (refuse a landing
+  cell that is lava/fire) rather than more per-step survival patches — that is a design
+  question to raise with Mo, NOT a silent per-item fallback.
+- test/fix223-mob-source-presence.test.js: was an untracked deploy-tree relic; its two
+  lenient mobPresent expectations contradicted the fix229 strict contract (live planner never
+  calls it with a mis-shaped state); synced to the strict contract and committed (PR #243).
