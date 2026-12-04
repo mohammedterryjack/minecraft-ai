@@ -229,7 +229,8 @@ export function fluidSources(bot, name, r = 5) {
 async function approachFluid(bot, name, mem) {
     // Go to a SOURCE block, not just the nearest fluid: the nearest water is often flowing, and filling/pouring needs
     // a source within reach (live 02:10: water 2 m away, "no water source within 5", 3x).
-    const src = fluidSources(bot, name, 32)[0];
+    const all = fluidSources(bot, name, 32);
+    const src = all.find(b => openAbove(bot, b)) || all[0];   // an exposed source can be filled/poured on (fix232)
     if (src) { await bounded(bot, skills.goToGoal(bot, new pf.goals.GoalNear(src.position.x, src.position.y, src.position.z, name === 'lava' ? 3 : 2)), 60000); return true; }
     const m = await scanNearby(bot, { r: 24, dy: 12 });
     const v = m.get(name);

@@ -113,3 +113,4 @@ RESUME: cd ~/MinecraftBot/mc-helper; deploy = PR via cursor-github, pull in ~/Mi
 ## 2026-12-04 02:55 GMT — fix232: skip collect targets that yield nothing; tolerate cut-off LLM JSON
 - Live 02:45-02:52: LLM chose "collect 1 obsidian" (the hint) 4x; each ran 90-100 s on the same unreachable block and was cut by unstuck. actCollect now notes the block collectBlock goes for and, if the step gains nothing, excludes it for 10 min, so the next try goes elsewhere.
 - One fallback at 02:46: the model's JSON was cut mid-reason. parseChoice now accepts a leading {"id": n, "reason": "... when n is legal.
+- approachFluid prefers an exposed source (air above) as well (live 02:57: walked to a covered source, then 'no exposed water source in reach').
