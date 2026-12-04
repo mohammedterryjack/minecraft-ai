@@ -105,3 +105,7 @@ RESUME: cd ~/MinecraftBot/mc-helper; deploy = PR via cursor-github, pull in ~/Mi
 
 ## 2026-12-04 02:20 GMT — fix230: fill/pour approach a fluid SOURCE
 - Live 02:10: "fill bucket with water: NO_TARGET no water source within 5" 3x with water 2 m away: approachFluid walked to the nearest water block (flowing), and no source was within 5 of it. Now it walks to the nearest source block within 32 (metadata 0), falling back to the old scan/memory.
+
+## 2026-12-04 02:45 GMT — #230 deployed 02:40; fix231: bucket fill only on exposed sources
+- Live 02:35: LLM-chosen pour made obsidian (TRUE x2), then "fill bucket with water" failed 2x at a source covered by a block. Fill now tries exposed sources (air above) within 4.5 of the eyes, aiming at the top face, up to 4, and checks the bucket actually filled.
+- LLM stats at 02:30: 60 decisions, 0 fallback, avg ~1.9 s; verified TRUE 22 / FALSE 11.
