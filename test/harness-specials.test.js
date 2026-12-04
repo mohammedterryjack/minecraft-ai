@@ -51,3 +51,14 @@ test('harness ladder: materials stay done once reached (coal spent as fuel); too
     assert.ok(ladderDone(LADDER.find(e => e.item === 'coal'), st));
     assert.ok(!ladderDone(LADDER.find(e => e.item === 'iron_pickaxe'), st));
 });
+
+test('harness ladder: a parked entry blocks every later special (no enter_nether without the portal)', () => {
+    const all = {}; for (const e of LADDER) if (e.item && e.item !== 'obsidian') all[e.item] = e.count;
+    const st = { inv: all, stationNear: () => true, everDone: () => false, specialDone: () => false };
+    st.inv.blaze_rod = 0; st.inv.ender_pearl = 0; st.inv.ender_eye = 0;
+    const g = nextLadderGoal(st, k => k === 'obsidian:10');
+    assert.equal(g, null);
+    // independent items after a parked item are still allowed before the next special
+    const st2 = { inv: { ...all, flint_and_steel: 0 }, stationNear: () => true, everDone: () => false, specialDone: () => false };
+    assert.equal(nextLadderGoal(st2, k => k === 'obsidian:10').item, 'flint_and_steel');
+});

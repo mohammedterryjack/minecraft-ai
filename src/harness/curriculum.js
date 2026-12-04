@@ -57,10 +57,15 @@ export function ladderDone(entry, state) {
 
 // The next goal: first ladder entry not done and not parked.
 export function nextLadderGoal(state, parked) {
+    // Parked goals may be skipped for independent later items, but a special (portal, travel, stronghold, dragon)
+    // needs everything before it: never jump past a parked/undone entry into a special or beyond it (live 00:10:
+    // obsidian parked -> "enter_nether" attempted with no portal).
+    let pending = false;
     for (const e of LADDER) {
         if (ladderDone(e, state)) continue;
         const key = entryKey(e);
-        if (parked(key)) continue;
+        if (e.special && pending) return null;
+        if (parked(key)) { pending = true; if (e.special) return null; continue; }
         return { ...e, key };
     }
     return null;

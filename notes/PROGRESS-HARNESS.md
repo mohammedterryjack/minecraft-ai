@@ -52,3 +52,8 @@ RESUME: cd ~/MinecraftBot/mc-helper; deploy = PR via cursor-github, pull in ~/Mi
 ## 2026-12-04 00:01 GMT — #219 deployed
 - #219 (a0a7a7b3, suite 1677/0) deployed 23:55: auto-wear armour/shield (chestplate, leggings, boots, shield worn on boot), materials stay done, no-harvest-tool fail-fast, mineflayer-tool no-chest patch (23:37 watchdog kill), bounded helper moves, Hermes handover note.
 - Milestones: diamond_pickaxe 23:56:01 GMT, diamond_sword 23:56:05 GMT (2h01m since first harness boot). Next goal obsidian:10: find obsidian FALSE NO_TARGET (natural obsidian rare) -> next fix: make obsidian from lava + water bucket.
+
+## 2026-12-04 00:25 GMT — #220 deployed, fix221 in progress
+- #220 (a986f20c, 1684/0) deployed 00:12: world ops fill/pour (obsidian from water on lava). Live: fill FALSE (died / no water source within 5), then find obsidian TRUE, collecting.
+- 00:11 refused-stop kill inside legacy mode:night_shelter (shelterNow ignores interrupts) -> fix221 turns that mode off under the harness.
+- obsidian parked -> ladder skipped to special:enter_nether ("no nether_portal known") -> fix221 gates specials behind every earlier entry.

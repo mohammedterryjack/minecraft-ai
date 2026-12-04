@@ -15,7 +15,9 @@ Do NOT touch the Minecraft server (launchd com.mo.minecraftserver). Ask Mo befor
   1. snapshot (one async raw-block scan r24, entities r32, inventory, food/health, dim)
   2. survival first: retreat (health <= 6 + hostile), eat (food <= 14), hunt an animal in sight (food <= 12), food goal (food <= 6), relocate 120 blocks if no food anywhere, wear better armour/shield, shelter once per night on the surface, toss junk when <= 2 free slots
   3. else next ladder goal (src/harness/curriculum.js): table, wooden/stone tools, furnace, coal, torches, iron tools/shield/bucket, iron armour, diamond pickaxe/sword, obsidian, flint and steel, nether portal, enter nether, 7 blaze rods, 12 pearls, 12 eyes, locate stronghold, open end portal, kill the dragon
-  4. planner (src/harness/planner.js) backward-chains over minecraft-data recipes/loot -> typed steps: find, collect, craft, smelt, kill (+ specials in src/harness/specials.js)
+     Specials are gated: a parked/undone entry blocks every later special (no nether travel without a portal).
+     The legacy night_shelter mode is switched off under the harness (the harness shelters, interruptibly).
+  4. planner (src/harness/planner.js) backward-chains over minecraft-data recipes/loot -> typed steps: find, collect, craft, smelt, kill, fill (bucket at a water/lava source), pour (water on lava -> obsidian, then mine) (+ specials in src/harness/specials.js)
   5. run ONE step, then VERIFY against fresh inventory/world (src/harness/verify.js): TRUE / FALSE / UNKNOWN. Only VERIFY decides success.
 - Learning (bots/icefox2000/harness/memory.json): Beta success stats per action:target (cap a+b <= 40, 2%/day decay) drive planner costs; remembered block positions; milestones; notes. 2 FALSE (or 3 UNKNOWN) in a row ban that edge 10 min; 3 goal failures park the goal 15 min.
 
