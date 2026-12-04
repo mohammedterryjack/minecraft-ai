@@ -41,3 +41,6 @@ mindcraft.log
 *.bak-*
 logs/
 *.log
+
+# symlinked worktree node_modules (a symlink is not matched by "node_modules/")
+node_modules
