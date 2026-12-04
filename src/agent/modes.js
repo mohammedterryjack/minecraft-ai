@@ -4,6 +4,41 @@ import * as mc from '../utils/mcdata.js';
 import settings from './settings.js'
 import convoManager from './conversation.js';
 
+const HOT = /^(lava|fire|soul_fire|magma_block|campfire|soul_campfire)$/;
+// fix225: standing safely = on the ground, feet and head cells not lava/fire, the block below solid and not hot.
+export function isSafeStand(bot, block, blockAbove) {
+    if (!bot.entity || !bot.entity.onGround) return false;
+    if (HOT.test(block.name) || HOT.test(blockAbove.name) || block.name === 'water') return false;
+    const below = bot.blockAt(bot.entity.position.offset(0, -1, 0));
+    return !!below && below.boundingBox === 'block' && !HOT.test(below.name);
+}
+
+// fix225: get out of lava toward the last safe cell: face it, sprint-jump-swim for up to 4 s (lava kills in ~5-8 s;
+// pathfinding from inside lava often finds no route). Without a known safe cell, swim up and forward.
+export async function escapeLava(bot, target) {
+    bot.pathfinder.setGoal(null);
+    const inLava = () => {
+        const a = bot.blockAt(bot.entity.position), b = bot.blockAt(bot.entity.position.offset(0, 1, 0));
+        return (a && a.name === 'lava') || (b && b.name === 'lava');
+    };
+    const end = Date.now() + 4000;
+    try {
+        while (Date.now() < end && bot.health > 0 && inLava()) {
+            if (target) await bot.lookAt(target.offset(0, 1.6, 0), true);
+            bot.setControlState('forward', true);
+            bot.setControlState('sprint', true);
+            bot.setControlState('jump', true);
+            await new Promise(r => setTimeout(r, 100));
+        }
+    } finally {
+        bot.setControlState('forward', false); bot.setControlState('sprint', false); bot.setControlState('jump', false);
+    }
+    if (target && bot.entity.position.distanceTo(target) > 1.5 && !inLava()) {
+        try { await skills.goToPosition(bot, target.x, target.y, target.z, 0); } catch {}
+    }
+    return !inLava();
+}
+
 // fix120: when to fight for air. bot.oxygenLevel is the air supply in breath units, max 20
 // (mineflayer breath.js: Math.round(air / 15)); the game spends it over 300 ticks (~15 s) and
 // deals drowning damage at 0 (minecraft.wiki/w/Drowning#Air_supplies). It is undefined until the
@@ -64,6 +99,10 @@ const modes_list = [
             // fix65: an unloaded cell is unknown, not air (dc520a9 faked air to stop a null crash): water, falling blocks and
             // fire are judged only on loaded cells; the damage branch below needs no block and always runs
             const cellsKnown = !!block && !!blockAbove;
+            // fix225: remember the last cell where the bot stood safely (on solid ground, no lava/fire at feet or
+            // head), so a lava escape heads back there instead of a random moveAway (3 lava deaths on 3-4 Dec,
+            // last at 00:23 GMT in the nether: "could not move away ... no traversable route").
+            if (cellsKnown && isSafeStand(bot, block, blockAbove)) this.lastSafe = bot.entity.position.clone();
             if (cellsKnown && submergedHead(blockAbove)) {
                 // fix120: emergency surfacing. The old assist below only helped when no path was
                 // running, so a pathfinder route across open water stayed submerged and drowned the
@@ -108,6 +147,10 @@ const modes_list = [
                         let success = await skills.placeBlock(bot, 'water_bucket', block.position.x, block.position.y, block.position.z);
                         if (success) say(agent, 'Placed some water, ahhhh that\'s better!');
                     });
+                }
+                else if (block.name === 'lava' || blockAbove.name === 'lava') {
+                    const target = this.lastSafe;
+                    execute(this, agent, async () => { await escapeLava(bot, target); });
                 }
                 else {
                     execute(this, agent, async () => {
