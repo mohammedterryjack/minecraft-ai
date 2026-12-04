@@ -76,3 +76,11 @@ Sim tests that cover the whole ladder: `node --test test/harness-*.test.js` (~5 
 - A Breach Happened datapack can pull the bot into abh:void (exit = sneak) and other abh dims (the_library, deeper_void, truth); harness leaves any non-vanilla dim first by sneaking; other abh dims may need their own exit.
 - Obsidian needs water on lava (fill/pour world ops); the cast-portal fallback for far lava is NOT built.
 - Food in barren biomes: relocate + rotten flesh last resort; untested live.
+
+
+## Update 2026-12-04 ~04:40 GMT
+- #235 (breath reflex, no step over a running mode, failed-option notes, relocate surfaces first) and #236 (node_modules
+  symlink hotfix + npm ci in the deploy tree) are deployed. See PROGRESS-HARNESS fix235/fix236.
+- fix237: death record + "LAST DEATH ... lost" in the LLM state + `recover` action.
+- Lesson: in mc-helper stage files by name (node_modules there is a symlink to ../mindcraft/node_modules).
+- Current blocker: diamond pickaxe lost in deaths (needs 3 diamonds, has 1), then 10th obsidian (pourable lava needed), portal.

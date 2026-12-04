@@ -147,7 +147,7 @@ export class Harness {
             const earliest = Object.values(this.mem.data.done || {}).filter(v => typeof v === 'string').sort()[0];
             const fb = this.mem.data.firstBoot;
             if (!fb || (earliest && earliest < fb)) { this.mem.data.firstBoot = earliest && earliest < new Date().toISOString() ? earliest : (fb || new Date().toISOString()); this.mem.save(); }
-            bot.on('death', () => { this.died = true; });
+            bot.on('death', () => { this.died = true; this._recordDeath(bot); });
             bot.on('entityDead', (e) => { if (e && e.name === 'ender_dragon') { this.mem.data.dragonDead = new Date().toISOString(); this.mem.save(); console.log('[harness] MILESTONE ender_dragon killed'); } });
         }
         this.running = true;
@@ -160,6 +160,18 @@ export class Harness {
             // Instant steps (no-op finds, failed plans) must not spin: at most ~1 step/s (live 22:35: 30 steps/s).
             if (Date.now() - t0 < MIN_STEP_MS && !this.opts.noThrottle) this.idleUntil = Math.max(this.idleUntil || 0, t0 + MIN_STEP_MS);
         });
+    }
+
+    // After a death: where, when and what was lost (from the last inventory seen alive), so the ladder (which reads the
+    // real inventory) and the LLM both know, and a recent drop pile within reach can be recovered.
+    _recordDeath(bot) {
+        const seen = this._lastSeen;
+        if (!seen) return;
+        let lava = false;
+        try { const b = bot.blockAt(seen.pos); lava = !!b && /lava/.test(b.name); } catch (e) {}
+        this.mem.data.lastDeath = { t: Date.now(), pos: { x: Math.round(seen.pos.x), y: Math.round(seen.pos.y), z: Math.round(seen.pos.z) }, dim: seen.dim, inv: seen.inv, lava };
+        this.mem.save();
+        console.log(`[harness] death recorded at ${this.mem.data.lastDeath.pos.x},${this.mem.data.lastDeath.pos.y},${this.mem.data.lastDeath.pos.z} (${seen.dim})${lava ? ' in lava' : ''}`);
     }
 
     // ---- perception -------------------------------------------------------------------------------------------
@@ -200,6 +212,8 @@ export class Harness {
             sees: (kind, target) => kind === 'entity' ? ents.has(target) : (/_log$/.test(target) ? withinFamily(target, 48) : within(target, 48)),
         };
         st.gearNext = (() => { try { return gearToEquip(bot); } catch (e) { return null; } })();
+        st.death = deathInfo(this.mem.data.lastDeath, st);
+        if (!this.died && !st.dead) this._lastSeen = { inv: { ...st.inv }, pos: here.clone(), dim };
         st.specialDone = (name) => !!(SPECIAL_DONE[name] && SPECIAL_DONE[name](st, mem));
         st.everDone = (key) => !!(mem.data.done && mem.data.done[key]);
         return st;
@@ -563,6 +577,16 @@ export function junkToToss(inv) {
 }
 
 export function stepTarget(step) { return ['collect', 'fill', 'pour'].includes(step.action) ? step.block : (step.entity || step.item || step.target); }
+// Death summary for the state: only while recent (drops despawn after 5 min; the note matters for ~15 min).
+export const DEATH_NOTE_MS = 15 * 60000, DROPS_MS = 280000;
+export function deathInfo(d, st, now = Date.now()) {
+    if (!d || !d.t || now - d.t > DEATH_NOTE_MS) return null;
+    const lost = {};
+    for (const [k, n] of Object.entries(d.inv || {})) { const m = n - ((st.inv && st.inv[k]) || 0); if (m > 0) lost[k] = m; }
+    const dist = st.pos && d.dim === st.dim ? Math.round(Math.hypot(st.pos.x - d.pos.x, st.pos.y - d.pos.y, st.pos.z - d.pos.z)) : null;
+    return { ago: Math.round((now - d.t) / 1000), pos: d.pos, dim: d.dim, dist, lava: !!d.lava, lost, dropsLikely: now - d.t < DROPS_MS && !d.lava };
+}
+
 export function stepLabel(step) {
     switch (step.action) {
         case 'collect': return `collect ${step.count} ${step.item}${step.block !== step.item ? ' from ' + step.block : ''}`;
@@ -576,6 +600,7 @@ export function stepLabel(step) {
         case 'fill': return `fill ${step.uses || 'bucket'} with ${step.block}`;
         case 'pour': return `pour water on lava for ${step.count} obsidian`;
         case 'relocate': return `relocate ${step.dist} blocks (${step.target})`;
+        case 'recover': return `recover items at death point ${step.pos ? `${step.pos.x},${step.pos.y},${step.pos.z}` : ''}`.trim();
         default: return `${step.action} ${step.target || ''}`.trim();
     }
 }
