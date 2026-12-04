@@ -91,6 +91,8 @@ const modes_list = [
         interrupts: ['all'],
         on: true,
         active: false,
+        lastSafe: null, // fix243: filled by update(); null until a safe stand is recorded
+        lastSafeDim: null, // fix243: dimension of lastSafe — a safe cell is only a destination in its own dimension
         fall_blocks: ['sand', 'gravel', 'concrete_powder'], // includes matching substrings like 'sandstone' and 'red_sand'
         update: async function (agent) {
             const bot = agent.bot;
@@ -102,7 +104,13 @@ const modes_list = [
             // fix225: remember the last cell where the bot stood safely (on solid ground, no lava/fire at feet or
             // head), so a lava escape heads back there instead of a random moveAway (3 lava deaths on 3-4 Dec,
             // last at 00:23 GMT in the nether: "could not move away ... no traversable route").
-            if (cellsKnown && isSafeStand(bot, block, blockAbove)) this.lastSafe = bot.entity.position.clone();
+            // fix243: remember the DIMENSION with the cell — a safe stand in the overworld is not a direction to
+            // run to once the bot stands in nether lava (a cross-dim lastSafe made escapeLava face a meaningless
+            // way and burn out; live 4 Dec, nether).
+            if (cellsKnown && isSafeStand(bot, block, blockAbove)) {
+                this.lastSafe = bot.entity.position.clone();
+                this.lastSafeDim = bot.game && bot.game.dimension;
+            }
             if (cellsKnown && submergedHead(blockAbove)) {
                 // fix120: emergency surfacing. The old assist below only helped when no path was
                 // running, so a pathfinder route across open water stayed submerged and drowned the
@@ -140,26 +148,24 @@ const modes_list = [
             else if (cellsKnown && (block.name === 'lava' || block.name === 'fire' ||
                 blockAbove.name === 'lava' || blockAbove.name === 'fire')) {
                 say(agent, 'I\'m on fire!');
-                // if you have a water bucket, use it
-                let waterBucket = bot.inventory.findInventoryItem('water_bucket');
-                if (waterBucket) {
-                    execute(this, agent, async () => {
-                        let success = await skills.placeBlock(bot, 'water_bucket', block.position.x, block.position.y, block.position.z);
-                        if (success) say(agent, 'Placed some water, ahhhh that\'s better!');
-                    });
-                }
-                else if (block.name === 'lava' || blockAbove.name === 'lava') {
-                    const target = this.lastSafe;
+                // fix243 (live icefox2000, 4 Dec, nether — ≥3 lava deaths, health drained 15→0 each time):
+                // with a water bucket held this branch used to place water into the cell the bot itself
+                // occupied — and that place can never succeed: placeBlock refuses the bot's own cell (fix134;
+                // the server rejects placements intersecting the bot's hitbox). It also SHADOWED the escape
+                // branches below, so the bot re-fired the doomed place every tick and burned to death in
+                // place (live log 4 Dec: repeated "cannot place water_bucket … the bot itself occupies that
+                // cell" at (-23,87,3) and (-11,69,36), health 15→0, "tried to swim in lava", died; without a
+                // bucket the escape below ran and worked). Water cannot fix being INSIDE lava/fire; leaving
+                // can. So burn in lava now always flees: escapeLava toward lastSafe when one is known ON THIS
+                // DIMENSION (a cross-dim lastSafe points to a meaningless way), else up-and-forward; fire
+                // without lava flees to the nearest water or moveAway(5).
+                if (block.name === 'lava' || blockAbove.name === 'lava') {
+                    const sameDim = this.lastSafeDim === (bot.game && bot.game.dimension);
+                    const target = sameDim ? this.lastSafe : null;
                     execute(this, agent, async () => { await escapeLava(bot, target); });
                 }
                 else {
                     execute(this, agent, async () => {
-                        let waterBucket = bot.inventory.findInventoryItem('water_bucket');
-                        if (waterBucket) {
-                            let success = await skills.placeBlock(bot, 'water_bucket', block.position.x, block.position.y, block.position.z);
-                            if (success) say(agent, 'Placed some water, ahhhh that\'s better!');
-                            return;
-                        }
                         let nearestWater = world.getNearestBlock(bot, 'water', 20);
                         if (nearestWater) {
                             const pos = nearestWater.position;
