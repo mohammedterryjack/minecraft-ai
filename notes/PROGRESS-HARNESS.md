@@ -66,3 +66,8 @@ RESUME: cd ~/MinecraftBot/mc-helper; deploy = PR via cursor-github, pull in ~/Mi
 - Live 00:22:52 GMT: special enter_nether TRUE ("entered the_nether") through an existing portal at -44,78,10; searched for blazes; died in the nether (-12,91,-2) ~00:23, respawned overworld.
 - 00:32: harness then mined that portal's obsidian frame ("remembered obsidian at -43,77,10") -> portal gone; build_nether_portal counted done because the nether was visited -> enter_nether "no nether_portal known" loop.
 - Fixes: obsidian/frame mining excludes cells next to portal blocks; usePortal records the portal it used as the way back and falls back to remembered nether_portal blocks, forgets a portal that is gone; build_nether_portal done only with a known overworld portal; best harvest tool held before digging; unstuck waits 90 s on harness dig steps; portal frame placed bottom-up and checked before lighting; no "surface" climb in nether/end; shelter verdict needs shelterNow -> true.
+
+## 2026-12-04 01:05 GMT — fix223: stop fighting enemies we cannot hurt
+- Live after #222 deploy: self_defense fought a datapack mannequin for ~21 s, unstuck interrupted, self_defense re-engaged — every harness step was interrupted in 0.1 s.
+- Root cause: defendSelf only stops on kill/interrupt; an invulnerable/unreachable target never dies.
+- Fix: defendSelf gives up on an enemy with no entityHurt for 12 s and mc.ignoreEnemy() hides it from isHostile for 10 min (all callers, incl. harness retreat).

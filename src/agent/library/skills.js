@@ -643,7 +643,21 @@ export async function defendSelf(bot, range=9) {
     bot.modes.pause('cowardice');
     let attacked = false;
     let enemy = world.getNearestEntityWhere(bot, entity => mc.isHostile(entity), range);
+    // fix223: give up on an enemy we cannot hurt (no entityHurt for it within NO_HURT_MS of fighting it).
+    const NO_HURT_MS = 12000;
+    let fightingId = enemy ? enemy.id : null, lastHurt = Date.now();
+    const onHurt = (e) => { if (e && e.id === fightingId) lastHurt = Date.now(); };
+    if (bot.on) bot.on('entityHurt', onHurt);
+    try {
     while (enemy) {
+        if (enemy.id !== fightingId) { fightingId = enemy.id; lastHurt = Date.now(); }
+        if (Date.now() - lastHurt > NO_HURT_MS) {
+            bot.pvp.stop();
+            mc.ignoreEnemy(enemy);
+            log(bot, `Gave up on ${enemy.name}: no damage dealt in ${NO_HURT_MS / 1000}s (invulnerable or unreachable); ignoring it for 10 min.`);
+            enemy = world.getNearestEntityWhere(bot, entity => mc.isHostile(entity), range);
+            continue;
+        }
         // fix179: do not fight to the death. defendSelf chased crossbow mobs (Pillager)
         // forever — died 3x "shot by Pillager" (mindcraft.log 22-23 Nov) because the loop
         // only exited on enemy death or interrupt. Same "dying" rule as self_preservation
@@ -678,6 +692,7 @@ export async function defendSelf(bot, range=9) {
             return false;
         }
     }
+    } finally { if (bot.removeListener) bot.removeListener('entityHurt', onHurt); }
     bot.pvp.stop();
     if (attacked)
         log(bot, `Successfully defended self.`);
