@@ -5,7 +5,7 @@
 // learned success rate). The planner's next step is one of them, marked [hint]. The LLM returns strict JSON
 // {"id": n, "reason": "..."}; anything else, or no answer within LLM_TIMEOUT_MS, falls back to the hint.
 // Verification stays state-based (verify.js); only verified outcomes change the learned numbers.
-import { LADDER, entryKey, ladderDone, NIGHT } from './curriculum.js';
+import { LADDER, entryKey, ladderDone, NIGHT, unmetNeed } from './curriculum.js';
 
 export const LLM_TIMEOUT_MS = 120000;
 export const MAX_OPTIONS = 16;
@@ -81,7 +81,14 @@ export function buildOptions(h, state, hint, { stepLabel, stepTarget }) {
         const key = entryKey(e);
         if (h._isParked && h._isParked(key)) { pendingBefore = true; continue; }
         if (e.special) {
-            if (!pendingBefore && (!e.dim || e.dim === state.dim)) add(specialOpt(e.special, key));
+            if (!pendingBefore && (!e.dim || e.dim === state.dim)) {
+                const need = unmetNeed(e.special, state);
+                if (!need) add(specialOpt(e.special, key));
+                else try {
+                    const r = h.planner(state).plan({ item: need.item, count: need.count }, state.inv);
+                    if (r.ok && r.steps.length) add(stepOpt(r.steps[0], `${need.item}:${need.count}`));
+                } catch (err) { /* no option */ }
+            }
             break;   // nothing past an undone special is reachable yet
         }
         if (e.dim && e.dim !== state.dim) { pendingBefore = true; continue; }

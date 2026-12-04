@@ -87,10 +87,14 @@ RESUME: cd ~/MinecraftBot/mc-helper; deploy = PR via cursor-github, pull in ~/Mi
 - Live 01:30-01:39: after leaving abh:void the bot was at -650,2290; enter_nether walked toward the remembered portal at -44,78,10 at night, health 4, and drowned. "parked 15 min" then retried at once, because the travel special is re-derived from blaze_rod each cycle.
 - Fixes: remembered portals count (and are used) only within 300 blocks (PORTAL_REACH), otherwise build a new one; if the travel special is parked, the goal needing it is parked too; when health <= 12 and food < 18, eat (health regenerates only at food >= 18).
 
-## 2026-12-04 02:10 GMT — harness decision = 'llm' (Mo: icefox must choose its own actions, like a human)
+## 2026-12-04 01:50 GMT — harness decision = 'llm' (Mo: icefox must choose its own actions, like a human)
 - New src/harness/decide.js. Each step: the harness still derives survival step / ladder goal / planner plan, but only as the [hint]. buildOptions lists up to 16 LEGAL typed actions (hint; eat best food; equip; night shelter; first planner step for each of the next 4 undone ladder items in this dimension; the next reachable special; collect a visible log; explore 120 blocks), each with expected effect and learned p.
 - Prompt (<= 12k chars, fits 8192 tokens): state (dim, pos, time, health, food, slots), inventory, nearby blocks/mobs, dragon-ladder status, current goal + planner, last 5 results (verdict, chosen by llm/fallback), last 5 reflection notes, legal actions. Reply strict JSON {"id","reason"}.
 - Invalid JSON / illegal id / error / 120 s timeout -> planner hint (logged as fallback). Verification unchanged (state-based).
 - Log: `[harness] DECIDE llm|fallback <action> — <reason> (<ms> ms ...)`; every 10 decisions `[harness] LLM stats: ...`; decisions-*.jsonl; memory.json `llm` counters (chosen/fallback, latency, verified TRUE/FALSE by chooser).
 - Overlay: Decision panel + feed line with chosen action and reason.
 - Rollback to planner-only: settings.js "decision": "planner" + restart icefox. Full rollback: "brain": "legacy".
+
+## 2026-12-04 02:00 GMT — #227 live; fix228: special inputs
+- #227 deployed 01:55 GMT: first live LLM decision "shelter night — Night is dangerous with low health..." (2.9 s, = hint).
+- fix228: obsidian:10 stayed "done" (consumable) with 9 held, so build_nether_portal failed "have 9" and parked. SPECIAL_NEEDS (portal: obsidian 10 + flint_and_steel; stronghold/end portal: ender_eye) re-open the missing input as the goal before the special; the LLM option list does the same.
