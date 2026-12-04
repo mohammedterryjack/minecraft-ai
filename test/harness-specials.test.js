@@ -82,3 +82,15 @@ test('fix226: a remembered portal beyond PORTAL_REACH does not count as built', 
     assert.equal(SPECIAL_DONE.build_nether_portal({ dim: 'overworld', pos: { x: -40, z: 10 + PORTAL_REACH - 5 } }, mem), true);
     assert.equal(SPECIAL_DONE.build_nether_portal({ dim: 'the_nether', pos: { x: 0, z: 0 } }, mem), true);
 });
+
+test('fix228: a special lacking its inputs re-opens the consumed material as the goal', async () => {
+    const { nextLadderGoal, LADDER, entryKey } = await import('../src/harness/curriculum.js');
+    const done = {};
+    for (const e of LADDER) { if (e.special === 'build_nether_portal') break; if (!e.special) done[entryKey(e)] = true; }
+    const inv = { obsidian: 9, flint_and_steel: 1, diamond_pickaxe: 1, diamond_sword: 1, iron_chestplate: 1, iron_leggings: 1, iron_helmet: 1, iron_boots: 1, shield: 1, bucket: 1, iron_sword: 1, stone_axe: 1, stone_sword: 1, crafting_table: 1, furnace: 1 };
+    const st = { inv, dim: 'overworld', everDone: (k) => !!done[k], stationNear: () => false, specialDone: () => false };
+    const g = nextLadderGoal(st, () => false);
+    assert.equal(g.key, 'obsidian:10'); assert.equal(g.forSpecial, 'build_nether_portal');
+    st.inv.obsidian = 10;
+    assert.equal(nextLadderGoal(st, () => false).special, 'build_nether_portal');
+});

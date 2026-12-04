@@ -218,7 +218,8 @@ const modes_list = [
             // fix189: shelterNow stands still inside a sealed pocket waiting for morning, then
             // breaks out itself; interrupting it with moveAway cannot work (the pathfinder plans
             // routes, never mines) and left icefox entombed at (-36, 77, 118) on 25 Nov.
-            const sheltering = /night_shelter/i.test(label);
+            // fix228: the harness shelter step (label "harness:shelter night") waits in place the same way.
+            const sheltering = /night_shelter|^harness:shelter/i.test(label);
             let max_stuck_time = cur_dig_block?.name === 'obsidian' ? this.max_stuck_time * 2 : this.max_stuck_time;
             if (storing) max_stuck_time = Math.max(max_stuck_time, 120);
             // MC night spans at most 10000 ticks = 500 s (bot.time docs; the 13000-23000 window in

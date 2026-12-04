@@ -55,6 +55,21 @@ export function ladderDone(entry, state) {
     return false;
 }
 
+// What a special consumes. A consumable entry stays "done" once reached (it is used up later), so when a special
+// still lacks its inputs (live 01:50: obsidian:10 done from an earlier 10, 9 held -> build_nether_portal failed 3x
+// "have 9" and parked), the missing input becomes the goal again before the special.
+export const SPECIAL_NEEDS = {
+    build_nether_portal: { obsidian: 10, flint_and_steel: 1 },
+    locate_stronghold: { ender_eye: 1 },
+    activate_end_portal: { ender_eye: 1 },   // frames may be pre-filled; the special itself reports a shortfall
+};
+export function unmetNeed(special, state) {
+    const needs = SPECIAL_NEEDS[special];
+    if (!needs) return null;
+    for (const [item, count] of Object.entries(needs)) if ((state.inv[item] || 0) < count) return { item, count };
+    return null;
+}
+
 // The next goal: first ladder entry not done and not parked.
 export function nextLadderGoal(state, parked) {
     // Parked goals may be skipped for independent later items, but a special (portal, travel, stronghold, dragon)
@@ -66,6 +81,14 @@ export function nextLadderGoal(state, parked) {
         const key = entryKey(e);
         if (e.special && pending) return null;
         if (parked(key)) { pending = true; if (e.special) return null; continue; }
+        if (e.special && (!e.dim || !state.dim || e.dim === state.dim)) {
+            const need = unmetNeed(e.special, state);
+            if (need) {
+                const nk = `${need.item}:${need.count}`;
+                if (parked(nk)) return null;
+                return { item: need.item, count: need.count, key: nk, forSpecial: e.special };
+            }
+        }
         return { ...e, key };
     }
     return null;
