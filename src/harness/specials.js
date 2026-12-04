@@ -34,8 +34,11 @@ export async function buildNetherPortal(bot, mem) {
     const o = bot.entity.position.floored().offset(2, 0, 0);
     const L = portalLayout(o);
     for (const p of L.interior) { const b = bot.blockAt(p); if (b && b.name !== 'air') await skills.breakBlockAt(bot, p.x, p.y, p.z); if (bot.interrupt_code) return { detail: 'interrupted' }; }
-    for (const p of L.corners) { await placeAt(bot, fill, p); if (bot.interrupt_code) return { detail: 'interrupted' }; }
-    for (const p of [...L.obs].sort((a, b) => a.y - b.y)) { await placeAt(bot, 'obsidian', p); if (bot.interrupt_code) return { detail: 'interrupted' }; }
+    // Bottom-up so every block has a support or neighbour to place against (a top corner placed first would float).
+    const plan = [...L.corners.map(p => ({ p, name: fill })), ...L.obs.map(p => ({ p, name: 'obsidian' }))].sort((a, b) => a.p.y - b.p.y);
+    for (const { p, name } of plan) { await placeAt(bot, name, p); if (bot.interrupt_code) return { detail: 'interrupted' }; }
+    const missing = L.obs.filter(p => { const b = bot.blockAt(p); return !b || b.name !== 'obsidian'; });
+    if (missing.length) return { detail: `frame incomplete: ${missing.length} obsidian missing` };
     const fs = bot.inventory.items().find(i => i.name === 'flint_and_steel');
     await bot.equip(fs, 'hand');
     const base = bot.blockAt(L.light);
