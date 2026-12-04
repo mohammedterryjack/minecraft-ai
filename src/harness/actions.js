@@ -54,7 +54,7 @@ export async function actFind(bot, step, mem) {
         return lastSeen;
     };
     if (await seenAsync()) return { detail: 'already in sight' };
-    if (isEntity && bot.entity.position.y < 58) {
+    if (isEntity && dim === 'overworld' && bot.entity.position.y < 58) {   // nether/end have no "surface" to climb to
         // Animals live on the surface: come up first (live 22:06 the bot hunted pigs from y 27).
         await skills.goToSurface(bot);
         if (await seenAsync()) return { detail: 'found after surfacing' };
