@@ -28,10 +28,13 @@ async function placeAt(bot, name, p) {
 // The frame under construction (mem.data.portalSite): reused by the next attempt, and its obsidian is never mined back
 // by collect (live 04:55: a failed build placed 2-3 obsidian, then "collect 1 obsidian" dug them out again, loop).
 let SITE = null;
+export const SITE_REUSE = 200;
 export function setPortalSite(site) { SITE = site && typeof site.x === 'number' ? site : null; }
 // Obsidian already placed in the frame in progress (counts toward the 10 the portal needs).
 export function framePlaced(bot) {
     if (!SITE || !bot || !bot.blockAt) return 0;
+    const q = bot.entity && bot.entity.position;
+    if (q && (SITE.dim && SITE.dim !== dimOf(bot) || Math.hypot(SITE.x - q.x, SITE.z - q.z) > SITE_REUSE)) return 0;
     return portalLayout(new Vec3(SITE.x, SITE.y, SITE.z)).obs.filter(p => { const b = bot.blockAt(p); return b && b.name === 'obsidian'; }).length;
 }
 export function portalSiteCells() {
@@ -77,7 +80,9 @@ export async function buildNetherPortal(bot, mem) {
     const prev = mem.data.portalSite;
     const here = bot.entity.position;
     let site = null;
-    if (prev && prev.dim === dimOf(bot) && Math.hypot(prev.x - here.x, prev.z - here.z) <= 32) site = { o: new Vec3(prev.x, prev.y, prev.z), sz: prev.sz || -2 };
+    // Reuse the frame in progress from anywhere reasonable (its obsidian already counts toward the 10 in the ladder;
+    // live 05:44 the bot was 54 blocks away, so a 32 limit would have demanded 10 more).
+    if (prev && prev.dim === dimOf(bot) && Math.hypot(prev.x - here.x, prev.z - here.z) <= SITE_REUSE) site = { o: new Vec3(prev.x, prev.y, prev.z), sz: prev.sz || -2 };
     const L0 = site ? portalLayout(site.o) : null;
     const placedObs = L0 ? L0.obs.filter(p => { const b = bot.blockAt(p); return b && b.name === 'obsidian'; }).length : 0;
     if ((inv.obsidian || 0) + placedObs < 10 || !inv.flint_and_steel) return { detail: `need 10 obsidian + flint_and_steel (have ${inv.obsidian || 0}${placedObs ? ` + ${placedObs} in the frame` : ''})` };
@@ -90,6 +95,7 @@ export async function buildNetherPortal(bot, mem) {
     setPortalSite(mem.data.portalSite);
     const stand = o.offset(1, 0, site.sz);
     await skills.goToPosition(bot, stand.x + 1, stand.y, stand.z + 0.5, 0.8).catch(() => false);
+    if (bot.entity.position.distanceTo(new Vec3(stand.x + 1, stand.y, stand.z + 0.5)) > 3) return { detail: `NO_PATH: could not reach the portal site stand spot ${stand}` };
     if (bot.interrupt_code) return { detail: 'interrupted' };
     for (const p of L.interior) { const b = bot.blockAt(p); if (b && !/^(air|cave_air)$/.test(b.name)) await skills.breakBlockAt(bot, p.x, p.y, p.z); if (bot.interrupt_code) return { detail: 'interrupted' }; }
     // Bottom-up so every block has a support or neighbour to place against (a top corner placed first would float).
