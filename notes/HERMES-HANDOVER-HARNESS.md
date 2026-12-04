@@ -84,3 +84,19 @@ Sim tests that cover the whole ladder: `node --test test/harness-*.test.js` (~5 
 - fix237: death record + "LAST DEATH ... lost" in the LLM state + `recover` action.
 - Lesson: in mc-helper stage files by name (node_modules there is a symlink to ../mindcraft/node_modules).
 - Current blocker: diamond pickaxe lost in deaths (needs 3 diamonds, has 1), then 10th obsidian (pourable lava needed), portal.
+
+## Update 2026-12-04 06:45 GMT (end of session)
+- main = #241 (reuse portal frame in progress from <=200 blocks) + this note. Deployed on the iMac; brain=harness, decision=llm.
+- Since #234: #235 breath reflex / no step over a running mode / failed-option notes / relocate surfaces first;
+  #236 node_modules symlink hotfix (deploy tree re-installed with npm ci; never `git add -A` in mc-helper);
+  #237 death record + "LAST DEATH ... lost" + recover action, common-terrain find prior, no steps while dead;
+  #238 eat verify timing, BUILD_RESERVE 64 cobblestone, cast-obsidian action, pour penalised without pourable lava;
+  #239 portal build site + frame memory (mem.data.portalSite) + never mine own frame; #240 placement passes, frame
+  obsidian counts toward the need; #241 frame reuse radius 200.
+- Portal: frame at -31,74,20 with 9/10 obsidian (05:20); not lit. Bot holds 6 obsidian; was underground hunting food.
+- Weak spots: food underground (find crops times out), deaths (lava/burn, mobs), relocate underground, the old
+  (pre-#239) frame obsidian elsewhere got mined back.
+- Test totals vary 1688-1710 between full runs (reporter truncation under parallel files; e.g. fix49.test.js 47/47 alone);
+  file lists identical, 0 failures.
+- Rollback: settings.js decision:'planner' (harness without LLM) or brain:'legacy'; then
+  launchctl bootout/bootstrap com.mo.icefox. Copy of this note: /workspace/hermes-handover-harness.md (box).
