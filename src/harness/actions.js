@@ -239,7 +239,9 @@ async function approachFluid(bot, name, mem) {
     // Go to a SOURCE block, not just the nearest fluid: the nearest water is often flowing, and filling/pouring needs
     // a source within reach (live 02:10: water 2 m away, "no water source within 5", 3x).
     const all = fluidSources(bot, name, 32);
-    const src = all.find(b => openAbove(bot, b)) || all[0];   // an exposed source can be filled/poured on (fix232)
+    // An exposed source can be filled/poured on (fix232); for lava, one the pour step will accept (fix234: live
+    // 03:33 the bot walked to lava that pour then rejected, "no open lava source within 5" x2).
+    const src = name === 'lava' ? (all.find(b => pourable(bot, b)) || all.find(b => openAbove(bot, b)) || all[0]) : (all.find(b => openAbove(bot, b)) || all[0]);
     if (src) { await bounded(bot, skills.goToGoal(bot, new pf.goals.GoalNear(src.position.x, src.position.y, src.position.z, name === 'lava' ? 3 : 2)), 60000); return true; }
     const m = await scanNearby(bot, { r: 24, dy: 12 });
     const v = m.get(name);
@@ -252,6 +254,8 @@ async function approachFluid(bot, name, mem) {
 export function fillCandidates(bot, name) {
     return fluidSources(bot, name, 5).filter(b => openAbove(bot, b) && b.position.offset(0.5, 1, 0.5).distanceTo(bot.entity.position.offset(0, 1.62, 0)) <= 4.5);
 }
+// A lava source worth pouring on: open above, solid (not lava) below, so the obsidian can be mined and its drop kept.
+export function pourable(bot, b) { const dn = bot.blockAt(b.position.offset(0, -1, 0)); return openAbove(bot, b) && !(dn && /lava/.test(dn.name)); }
 function openAbove(bot, b) { const up = bot.blockAt(b.position.offset(0, 1, 0)); return !!up && (up.name === 'air' || up.name === 'cave_air' || up.boundingBox === 'empty'); }
 
 async function useBucketOn(bot, bucketName, target, aimTop = true) {
@@ -288,7 +292,7 @@ export async function actPour(bot, step, mem) {
     if (!(await approachFluid(bot, 'lava', mem))) return { detail: 'NO_TARGET: no lava known' };
     // Open above, and not lava below (fix233): obsidian made over deeper lava cannot be mined without its drop
     // falling into the lava, so pour where the source sits on solid ground (pool edges, shallow parts).
-    const lava = fluidSources(bot, 'lava', 5).filter(b => { const up = bot.blockAt(b.position.offset(0, 1, 0)); const dn = bot.blockAt(b.position.offset(0, -1, 0)); return up && (up.name === 'air' || up.name === 'cave_air') && !(dn && /lava/.test(dn.name)); });
+    const lava = fluidSources(bot, 'lava', 5).filter(b => pourable(bot, b));
     if (!lava.length) return { detail: 'NO_TARGET: no open lava source within 5' };
     const target = lava[0];
     if (!(await useBucketOn(bot, 'water_bucket', target, true))) return { detail: 'MISSING_INGREDIENT: no water_bucket' };

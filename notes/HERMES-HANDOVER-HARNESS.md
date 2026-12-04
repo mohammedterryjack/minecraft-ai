@@ -3,8 +3,9 @@
 Owner: Mo. Built by Minecraft Server bot 3-4 Dec 2026; Hermes maintains from 4 Dec ~07:00 GMT.
 Do NOT touch the Minecraft server (launchd com.mo.minecraftserver). Ask Mo before config changes beyond the rollback below.
 
-## Status at handover (4 Dec 02:50 GMT)
-- Deployed main ea453233 (#230), decision = llm. Since #227 (01:55 GMT) the LLM chooses every action (60+ decisions by 02:30, 0 fallbacks, ~1.9 s each). Later fixes: #228 special inputs re-open (obsidian 10) + shelter not cut by unstuck, #229 food first when badly hurt, #230 fill/pour go to fluid sources; fix231 (exposed water sources) pending/merged after this note.
+## Status at handover (4 Dec 03:35 GMT)
+- Deployed main 28309044 (#233), decision = llm. LLM chooses every action (~80 decisions by 03:19, 1 fallback, ~1.8 s avg; verified TRUE 24 / FALSE 18). Fixes since #227: #228 special inputs + shelter vs unstuck, #229 food first when hurt, #230/#231 fill/pour go to exposed fluid sources, #232 skip unyielding collect targets + tolerant JSON, #233 dig in-reach targets directly, no obsidian over lava, bucket aim at block centre (fix231's top-face aim missed the water surface).
+- Stuck point: obsidian 9/10 (bucket fill + reachable lava). Portal not built yet.
 - Earlier: #222 portal memory/frame protection, #223 give up on unhurtable enemies (mannequins), #224 leave datapack dimensions (abh:void: invisible barrier floor = the 'walking on air'), #225 lava escape + no mining next to lava, #226 portals only within 300 blocks.
 - Milestones reached live (GMT, 3-4 Dec): crafting table 22:00, wooden/stone pickaxe 22:01, furnace 22:01, coal 23:06, torches 23:07, iron pickaxe 23:15, iron sword 23:15, bucket 23:26, iron chestplate 23:33, diamond pickaxe 23:56, diamond sword 23:56, nether entered 00:22:52 (via an existing portal at -44,78,10; died in nether lava ~00:23).
 - Inventory around 00:50: 9 obsidian, flint_and_steel, bucket, diamond pickaxe/sword, full iron armour. Next: 10th obsidian (water on lava), portal build/light, nether (blaze rods), ender pearls, eyes, stronghold, end, dragon.

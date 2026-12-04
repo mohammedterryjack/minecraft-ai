@@ -119,3 +119,7 @@ RESUME: cd ~/MinecraftBot/mc-helper; deploy = PR via cursor-github, pull in ~/Mi
 - Live 03:00-03:12: collect obsidian ran 90 s x3 (collectBlock path search across a lava pool, "GoalChanged" when unstuck cut it); the obsidian was poured on lava with lava under it, so its drop would burn anyway.
 - actCollect digs a target within reach (4.5) directly; collect targets with lava below are excluded too; pour only on lava sources with solid ground below.
 - fill aimed at the top face filled nothing on 4 sources (live 03:18): back to aiming at the block centre, with a 150 ms pause after the look before using the bucket.
+
+## 2026-12-04 03:40 GMT — #233 verified live; fix234: approach lava the pour step accepts
+- #233 deployed 03:26: "fill bucket with water: TRUE ... filled water_bucket at (4, 62, 55)" (root cause of NO_EFFECT: fix231 aimed at y+1, above the water surface; the server's fluid raycast missed).
+- Then pour failed "no open lava source within 5" x2: approachFluid walked to lava that pour's filter (open above, not lava below) rejected. Both now use pourable().
