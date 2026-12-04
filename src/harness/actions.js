@@ -4,7 +4,7 @@ import * as skills from '../agent/library/skills.js';
 import * as world from '../agent/library/world.js';
 import pf from 'mineflayer-pathfinder';
 
-export const TIMEOUT_MIN = { collect: 4, craft: 1.5, smelt: 4, find: 4, kill: 2.5, eat: 0.5, shelter: 9, retreat: 1, tossJunk: 1.5, relocate: 5, leaveDim: 0.5, surface: 0.75, recover: 2, equip: 0.5, fill: 2, pour: 2 };
+export const TIMEOUT_MIN = { collect: 4, craft: 1.5, smelt: 4, find: 4, kill: 2.5, eat: 0.5, shelter: 9, retreat: 1, tossJunk: 1.5, relocate: 5, leaveDim: 0.5, surface: 0.75, recover: 2, cast: 2, equip: 0.5, fill: 2, pour: 2 };
 
 // Ores live underground: a "find" for them digs down toward their band instead of walking the surface.
 const ORE_Y = { coal_ore: 40, iron_ore: 16, deepslate_iron_ore: 0, copper_ore: 40, gold_ore: -10, deepslate_gold_ore: -16, redstone_ore: -40, deepslate_redstone_ore: -50, diamond_ore: -54, deepslate_diamond_ore: -54, lapis_ore: 0, deepslate_lapis_ore: -20, deepslate_coal_ore: 0 };
@@ -187,9 +187,15 @@ export async function actKill(bot, step) {
 }
 
 export async function actEat(bot, step) {
+    const food0 = bot.food, n0 = countOf(bot, step.item);
     const ok = await skills.consume(bot, step.item);
-    return { detail: `consume(${step.item}) -> ${ok}` };
+    // The food stat / inventory update arrives after consume() resolves (live 04:41: "consume -> true" verified
+    // NO_EFFECT 0.1 s later). Wait for either before the step is verified.
+    for (let i = 0; i < 20 && bot.food <= food0 && countOf(bot, step.item) >= n0; i++) await sleepMs(100);
+    return { detail: `consume(${step.item}) -> ${ok}; food ${food0} -> ${bot.food}` };
 }
+
+function countOf(bot, name) { return bot.inventory.items().filter(i => i.name === name).reduce((a, i) => a + i.count, 0); }
 
 export async function actShelter(bot) {
     const ok = await skills.shelterNow(bot);
@@ -305,6 +311,46 @@ export async function actPour(bot, step, mem) {
     return { detail: `poured water on lava at ${target.position}; ${obs} obsidian within 6` };
 }
 
+// A floor cell for casting: 2-3 blocks away on the bot's floor level, diggable, walled on 4 sides and floored with
+// solid non-fluid blocks, open above. Lava emptied into it cannot spread; water poured on top turns it to obsidian.
+export function castSite(bot) {
+    const p = bot.entity.position.floored();
+    const solid = (b) => !!b && b.boundingBox === 'block' && !/lava|water|ore|obsidian|chest|furnace|crafting|bedrock/.test(b.name);
+    const cands = [];
+    for (let dx = -3; dx <= 3; dx++) for (let dz = -3; dz <= 3; dz++) {
+        const r = Math.max(Math.abs(dx), Math.abs(dz));
+        if (r < 2) continue;
+        const f = p.offset(dx, -1, dz);
+        const F = bot.blockAt(f), up = bot.blockAt(f.offset(0, 1, 0)), up2 = bot.blockAt(f.offset(0, 2, 0)), dn = bot.blockAt(f.offset(0, -1, 0));
+        if (!solid(F) || F.diggable === false || !solid(dn) || !up || up.boundingBox !== 'empty' || /lava|water/.test(up.name) || !up2 || up2.boundingBox !== 'empty') continue;
+        if (![[1, 0], [-1, 0], [0, 1], [0, -1]].every(([a, c]) => solid(bot.blockAt(f.offset(a, 0, c))))) continue;
+        cands.push({ F, d: dx * dx + dz * dz });
+    }
+    cands.sort((a, b) => a.d - b.d);
+    return cands.length ? cands[0].F : null;
+}
+export async function actCast(bot) {
+    const has = (n) => bot.inventory.items().some(i => i.name === n);
+    if (!has('lava_bucket')) return { detail: 'MISSING_INGREDIENT: no lava_bucket' };
+    if (!has('water_bucket')) return { detail: 'MISSING_INGREDIENT: no water_bucket' };
+    const F = castSite(bot);
+    if (!F) return { detail: 'NO_TARGET: no walled floor cell 2-3 blocks away to cast in' };
+    const pos = F.position.clone();
+    try { await skills.breakBlockAt(bot, pos.x, pos.y, pos.z); } catch (e) {}
+    const hole = bot.blockAt(pos);
+    if (!hole || hole.boundingBox !== 'empty') return { detail: `NO_EFFECT: could not dig cast hole at ${pos}` };
+    await useBucketOn(bot, 'lava_bucket', bot.blockAt(pos.offset(0, -1, 0)), true);
+    const lava = bot.blockAt(pos);
+    if (!lava || lava.name !== 'lava') return { detail: `NO_EFFECT: lava not placed at ${pos} (${lava && lava.name})` };
+    await useBucketOn(bot, 'water_bucket', lava, true);
+    await sleepMs(1500);
+    const water = fluidSources(bot, 'water', 5)[0];
+    if (water && has('bucket')) await useBucketOn(bot, 'bucket', water, false).catch(() => false);
+    await sleepMs(400);
+    const out = bot.blockAt(pos);
+    return { detail: `${out && out.name === 'obsidian' ? 'cast obsidian' : 'NO_EFFECT: ' + (out && out.name)} at ${pos}` };
+}
+
 export async function actEquip(bot, step) {
     const ok = await skills.equip(bot, step.item);
     return { detail: `equip(${step.item}) -> ${ok}` };
@@ -398,4 +444,4 @@ export async function pickupUseful(bot, want = null) {
     return got;
 }
 
-export const ACTIONS = { find: actFind, collect: actCollect, craft: actCraft, smelt: actSmelt, kill: actKill, eat: actEat, shelter: actShelter, retreat: actRetreat, tossJunk: actTossJunk, relocate: actRelocate, equip: actEquip, fill: actFill, pour: actPour, leaveDim: actLeaveDim, surface: actSurface, recover: actRecover };
+export const ACTIONS = { find: actFind, collect: actCollect, craft: actCraft, smelt: actSmelt, kill: actKill, eat: actEat, shelter: actShelter, retreat: actRetreat, tossJunk: actTossJunk, relocate: actRelocate, equip: actEquip, fill: actFill, pour: actPour, leaveDim: actLeaveDim, surface: actSurface, recover: actRecover, cast: actCast };

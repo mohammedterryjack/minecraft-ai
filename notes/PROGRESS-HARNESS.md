@@ -148,3 +148,14 @@ RESUME: cd ~/MinecraftBot/mc-helper; deploy = PR via cursor-github, pull in ~/Mi
   {ago, dist, lost, dropsLikely}; prompt line "LAST DEATH: ... lost: ...".
 - New action `recover` (offered while drops likely survive: <280 s, not lava, same dim, <=160 blocks): walk back and pick up
   non-junk drops; verified by any inventory gain.
+
+## fix238 — eat verify timing, cobblestone reserve, obsidian casting
+- actEat waits up to 2 s for the food stat or item count to change before verification (live 04:41: consume -> true,
+  verified NO_EFFECT 0.1 s later).
+- BUILD_RESERVE = 64 cobblestone is never tossed (named constant; was an inline 64). The "churn" seen live is auto-pickup
+  while digging through stone, not re-collecting the tossed pile (toss already walks away).
+- New `cast` action + planner option for obsidian (deficit <= 3): dig a walled 1-deep hole 2-3 blocks away, empty a lava
+  bucket into it, pour water on it, take the water back, mine. Works with any exposed lava (incl. over deep lava) and keeps
+  the drop on solid floor. Needs water_bucket + lava_bucket (planner crafts a 2nd bucket from 3 iron and fills it at lava).
+- Planner: pour costs +30 when no pourable lava (solid below, open top) is within 32 (state.pourableLava), so it picks
+  cast/explore instead of failing pour 6x.
