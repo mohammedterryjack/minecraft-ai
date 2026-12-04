@@ -353,8 +353,17 @@ export async function actLeaveDim(bot, step) {
     return { detail: `${how} in ${step.target} -> now ${dimNow()}` };
 }
 
+// Solid roof cells straight above the bot (up to 64): >= 3 means a cave/underground, where exploreHop only manages
+// ~25 blocks a hop (live 4 Dec: six 'relocate 120' in a row moved 21-30 blocks at y 17-26).
+export function roofCount(bot, up = 64) {
+    const p = bot.entity.position.floored(); let n = 0;
+    for (let dy = 2; dy <= up; dy++) { const b = bot.blockAt(p.offset(0, dy, 0)); if (!b) break; if (b.boundingBox === 'block' && !/leaves|log/.test(b.name)) n++; }
+    return n;
+}
 export async function actRelocate(bot, step, mem) {
     const from = bot.entity.position.clone();
+    const dim = String(bot.game && bot.game.dimension || '').replace('minecraft:', '');
+    if (dim === 'overworld' && roofCount(bot) >= 3) { await bounded(bot, skills.goToSurface(bot), 90000).catch(() => false); }
     for (let i = 0; i < 3 && bot.entity.position.distanceTo(from) < (step.dist || 120); i++) {
         await exploreHop(bot, mem, Math.round((step.dist || 120) / 2)).catch(() => false);
         if (bot.interrupt_code) break;
