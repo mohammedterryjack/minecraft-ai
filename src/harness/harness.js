@@ -15,6 +15,7 @@ import { nextLadderGoal, ladderDone, LADDER, NIGHT, entryKey } from './curriculu
 import { ACTIONS, TIMEOUT_MIN, nearestBlock, nearestEntity, fluidSources, pourable } from './actions.js';
 import { verify } from './verify.js';
 import { buildOptions, decide } from './decide.js';
+import { setPortalSite } from './specials.js';
 import settings from '../agent/settings.js';
 import { scanNearby } from './perception.js';
 import { buildNetherPortal, usePortal, locateStronghold, activateEndPortal, fightDragon, SPECIAL_DONE } from './specials.js';
@@ -148,6 +149,7 @@ export class Harness {
             const earliest = Object.values(this.mem.data.done || {}).filter(v => typeof v === 'string').sort()[0];
             const fb = this.mem.data.firstBoot;
             if (!fb || (earliest && earliest < fb)) { this.mem.data.firstBoot = earliest && earliest < new Date().toISOString() ? earliest : (fb || new Date().toISOString()); this.mem.save(); }
+            setPortalSite(this.mem.data.portalSite);
             bot.on('death', () => { this.died = true; this._recordDeath(bot); });
             bot.on('entityDead', (e) => { if (e && e.name === 'ender_dragon') { this.mem.data.dragonDead = new Date().toISOString(); this.mem.save(); console.log('[harness] MILESTONE ender_dragon killed'); } });
         }

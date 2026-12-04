@@ -25,34 +25,94 @@ async function placeAt(bot, name, p) {
     return skills.placeBlock(bot, name, p.x, p.y, p.z, 'bottom');
 }
 
+// The frame under construction (mem.data.portalSite): reused by the next attempt, and its obsidian is never mined back
+// by collect (live 04:55: a failed build placed 2-3 obsidian, then "collect 1 obsidian" dug them out again, loop).
+let SITE = null;
+export function setPortalSite(site) { SITE = site && typeof site.x === 'number' ? site : null; }
+export function portalSiteCells() {
+    if (!SITE) return [];
+    const L = portalLayout(new Vec3(SITE.x, SITE.y, SITE.z));
+    return [...L.obs, ...L.corners];
+}
+
+const AIRISH = /^(air|cave_air|short_grass|tall_grass|grass|fern|large_fern|snow|dead_bush|.*_flower|dandelion|poppy|vine|leaf_litter)$/;
+const isSolid = (b) => !!b && b.boundingBox === 'block' && !/lava|water|leaves/.test(b.name);
+// A place to build: a 4-wide solid floor, the 4x5 frame cells and the interior empty (or plants), and a 2-wide standing
+// spot 2 blocks in front with a floor, so every frame cell is within reach (max ~4.1) from one spot.
+export function findPortalSite(bot, r = 10) {
+    const p = bot.entity.position.floored();
+    let best = null, bd = Infinity;
+    for (let dy = -3; dy <= 3; dy++) for (let dx = -r; dx <= r; dx++) for (let dz = -r; dz <= r; dz++) {
+        const o = p.offset(dx, dy, dz);
+        let ok = true;
+        for (let i = 0; i < 4 && ok; i++) {
+            if (!isSolid(bot.blockAt(o.offset(i, -1, 0)))) ok = false;
+            for (let j = 0; j < 5 && ok; j++) { const b = bot.blockAt(o.offset(i, j, 0)); if (!b || !AIRISH.test(b.name)) ok = false; }
+        }
+        if (!ok) continue;
+        for (const sz of [-2, 2]) {
+            let st = true;
+            for (const i of [1, 2]) {
+                if (!isSolid(bot.blockAt(o.offset(i, -1, sz)))) st = false;
+                for (const j of [0, 1]) { const b = bot.blockAt(o.offset(i, j, sz)); if (!b || !AIRISH.test(b.name)) st = false; }
+                for (const j of [0, 1]) { const b = bot.blockAt(o.offset(i, j, sz / 2)); if (!b || !AIRISH.test(b.name)) st = false; }
+            }
+            if (!st) continue;
+            const d = dx * dx + dz * dz + 4 * dy * dy;
+            if (d < bd) { bd = d; best = { o, sz }; }
+            break;
+        }
+    }
+    return best;
+}
+
 export async function buildNetherPortal(bot, mem) {
     const inv = Object.fromEntries(bot.inventory.items().map(i => [i.name, 0]));
     for (const i of bot.inventory.items()) inv[i.name] += i.count;
-    if ((inv.obsidian || 0) < 10 || !inv.flint_and_steel) return { detail: `need 10 obsidian + flint_and_steel (have ${inv.obsidian || 0})` };
+    const prev = mem.data.portalSite;
+    const here = bot.entity.position;
+    let site = null;
+    if (prev && prev.dim === dimOf(bot) && Math.hypot(prev.x - here.x, prev.z - here.z) <= 32) site = { o: new Vec3(prev.x, prev.y, prev.z), sz: prev.sz || -2 };
+    const L0 = site ? portalLayout(site.o) : null;
+    const placedObs = L0 ? L0.obs.filter(p => { const b = bot.blockAt(p); return b && b.name === 'obsidian'; }).length : 0;
+    if ((inv.obsidian || 0) + placedObs < 10 || !inv.flint_and_steel) return { detail: `need 10 obsidian + flint_and_steel (have ${inv.obsidian || 0}${placedObs ? ` + ${placedObs} in the frame` : ''})` };
     const fill = ['cobblestone', 'cobbled_deepslate', 'dirt', 'stone'].find(n => (inv[n] || 0) >= 4);
     if (!fill) return { detail: 'need 4 cobblestone/dirt for frame corners' };
-    const o = bot.entity.position.floored().offset(2, 0, 0);
-    const L = portalLayout(o);
-    for (const p of L.interior) { const b = bot.blockAt(p); if (b && b.name !== 'air') await skills.breakBlockAt(bot, p.x, p.y, p.z); if (bot.interrupt_code) return { detail: 'interrupted' }; }
+    if (!site) site = findPortalSite(bot);
+    if (!site) site = { o: bot.entity.position.floored().offset(2, 0, 0), sz: -2, dug: true };   // old behaviour: clear cells
+    const o = site.o, L = portalLayout(o);
+    mem.data.portalSite = { x: o.x, y: o.y, z: o.z, sz: site.sz, dim: dimOf(bot) }; mem.save && mem.save();
+    setPortalSite(mem.data.portalSite);
+    const stand = o.offset(1, 0, site.sz);
+    await skills.goToPosition(bot, stand.x + 1, stand.y, stand.z + 0.5, 0.8).catch(() => false);
+    if (bot.interrupt_code) return { detail: 'interrupted' };
+    for (const p of L.interior) { const b = bot.blockAt(p); if (b && !/^(air|cave_air)$/.test(b.name)) await skills.breakBlockAt(bot, p.x, p.y, p.z); if (bot.interrupt_code) return { detail: 'interrupted' }; }
     // Bottom-up so every block has a support or neighbour to place against (a top corner placed first would float).
     const plan = [...L.corners.map(p => ({ p, name: fill })), ...L.obs.map(p => ({ p, name: 'obsidian' }))].sort((a, b) => a.p.y - b.p.y);
-    for (const { p, name } of plan) { await placeAt(bot, name, p); if (bot.interrupt_code) return { detail: 'interrupted' }; }
+    const failed = [];
+    for (const { p, name } of plan) {
+        const ok = await placeAt(bot, name, p).catch(() => false);
+        const b = bot.blockAt(p);
+        if (!ok && !(b && b.name === name)) failed.push(`${name}@${p.x},${p.y},${p.z}`);
+        if (bot.interrupt_code) return { detail: `interrupted; failed ${failed.join(' ')}` };
+    }
     const missing = L.obs.filter(p => { const b = bot.blockAt(p); return !b || b.name !== 'obsidian'; });
-    if (missing.length) return { detail: `frame incomplete: ${missing.length} obsidian missing` };
+    if (missing.length) return { detail: `frame incomplete at ${o}: ${missing.length} obsidian missing; failed ${failed.slice(0, 4).join(' ')}` };
     const fs = bot.inventory.items().find(i => i.name === 'flint_and_steel');
     await bot.equip(fs, 'hand');
     const base = bot.blockAt(L.light);
-    await skills.goToPosition(bot, L.light.x, L.light.y + 1, L.light.z - 2, 2);
-    await bot.lookAt(base.position.offset(0.5, 1, 0.5));
+    await bot.lookAt(base.position.offset(0.5, 1, 0.5), true);
+    await sleep(150);
     await bot.activateBlock(base, new Vec3(0, 1, 0));
     await sleep(1000);
     const lit = bot.blockAt(L.light.offset(0, 1, 0));
     if (lit && lit.name === 'nether_portal') {
         mem.data.portals = mem.data.portals || {};
         mem.data.portals.overworld = { x: L.light.x, y: L.light.y + 1, z: L.light.z };
+        delete mem.data.portalSite; setPortalSite(null); mem.save && mem.save();
         return { detail: 'portal lit' };
     }
-    return { detail: `portal not lit (${lit ? lit.name : 'unknown'})` };
+    return { detail: `portal not lit (${lit ? lit.name : 'unknown'}) at ${o}` };
 }
 
 // A remembered portal further than this is not worth the trek (live 01:35: 2,300 blocks away at night, health 4,

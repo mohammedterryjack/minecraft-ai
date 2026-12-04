@@ -159,3 +159,11 @@ RESUME: cd ~/MinecraftBot/mc-helper; deploy = PR via cursor-github, pull in ~/Mi
   the drop on solid floor. Needs water_bucket + lava_bucket (planner crafts a 2nd bucket from 3 iron and fills it at lava).
 - Planner: pour costs +30 when no pourable lava (solid below, open top) is within 32 (state.pourableLava), so it picks
   cast/explore instead of failing pour 6x.
+
+## fix239 — portal build site + no mining of own frame
+- Live 04:55-04:59: with 11 obsidian, build_nether_portal placed 2-3 blocks then "frame incomplete: 8 missing", and the next
+  "collect 1 obsidian" dug them back out of the frame (find went to the "remembered obsidian" = the frame), loop.
+- findPortalSite: 4-wide solid floor, 4x5 frame + interior clear (air/plants), 2-wide standing spot 2 blocks in front with
+  floor (all cells within ~4.1 reach). Bot walks to the stand spot first; fallback = old clear-cells behaviour.
+- mem.data.portalSite: the frame in progress is reused by the next attempt (counts obsidian already placed) and its cells
+  are excluded from collect obsidian. Cleared when the portal is lit. Failure detail lists the failed placements.
