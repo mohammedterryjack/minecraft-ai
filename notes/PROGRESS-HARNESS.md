@@ -173,3 +173,8 @@ RESUME: cd ~/MinecraftBot/mc-helper; deploy = PR via cursor-github, pull in ~/Mi
   to it had nothing to build off. Placement now runs up to 3 passes until no progress (the block gets its neighbour).
 - Then the ladder asked "collect 8 obsidian" (9 in the frame, 1 held). unmetNeed(build_nether_portal) now counts
   state.framePlaced (obsidian in mem.data.portalSite's frame).
+
+## fix241 — reuse the frame in progress from up to 200 blocks
+- Live 05:44: frame at -31,74,20, bot 54 blocks away underground; the 32-block reuse limit would have started a new frame
+  needing 10 more obsidian while the ladder (counting frame obsidian) thought fewer were needed. Reuse limit SITE_REUSE=200
+  (same limit for framePlaced), and the build reports NO_PATH if the stand spot is not reached.
