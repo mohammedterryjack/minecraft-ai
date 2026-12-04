@@ -167,3 +167,9 @@ RESUME: cd ~/MinecraftBot/mc-helper; deploy = PR via cursor-github, pull in ~/Mi
   floor (all cells within ~4.1 reach). Bot walks to the stand spot first; fallback = old clear-cells behaviour.
 - mem.data.portalSite: the frame in progress is reused by the next attempt (counts obsidian already placed) and its cells
   are excluded from collect obsidian. Cleared when the portal is lit. Failure detail lists the failed placements.
+
+## fix240 — portal placement passes, frame obsidian counts
+- Live 05:20 (first #239 build at -31,74,20): 9/10 placed; the top-left corner (scaffolding) failed, so the top obsidian next
+  to it had nothing to build off. Placement now runs up to 3 passes until no progress (the block gets its neighbour).
+- Then the ladder asked "collect 8 obsidian" (9 in the frame, 1 held). unmetNeed(build_nether_portal) now counts
+  state.framePlaced (obsidian in mem.data.portalSite's frame).
