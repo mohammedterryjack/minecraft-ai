@@ -3,8 +3,8 @@
 Owner: Mo. Built by Minecraft Server bot 3-4 Dec 2026; Hermes maintains from 4 Dec ~07:00 GMT.
 Do NOT touch the Minecraft server (launchd com.mo.minecraftserver). Ask Mo before config changes beyond the rollback below.
 
-## Status at handover (4 Dec 01:10 GMT)
-- Deployed main aacfb6c5 (#222). Pending: branch harness-fix223 (give up on enemies that take no damage in 12 s; fixes the mannequin Fighting -> unstuck loop that blocked every step). Merge + deploy once full suite is green.
+## Status at handover (4 Dec 01:30 GMT)
+- Deployed main db5f989b (#224). #222 portal memory/frame protection, #223 give up on unhurtable enemies (mannequins), #224 leave datapack dimensions (abh:void: invisible barrier floor = the 'walking on air' Mo saw; adventure mode there, nothing minable). Left abh:void live at 01:27 GMT.
 - Milestones reached live (GMT, 3-4 Dec): crafting table 22:00, wooden/stone pickaxe 22:01, furnace 22:01, coal 23:06, torches 23:07, iron pickaxe 23:15, iron sword 23:15, bucket 23:26, iron chestplate 23:33, diamond pickaxe 23:56, diamond sword 23:56, nether entered 00:22:52 (via an existing portal at -44,78,10; died in nether lava ~00:23).
 - Inventory around 00:50: 9 obsidian, flint_and_steel, bucket, diamond pickaxe/sword, full iron armour. Next: 10th obsidian (water on lava), portal build/light, nether (blaze rods), ender pearls, eyes, stronghold, end, dragon.
 - vs legacy: legacy goalStats 3,299 success / 11,655 fail (22%) over weeks, never past iron tools. Harness reached diamond tools + the nether in ~2.5 h.
@@ -66,5 +66,6 @@ Sim tests that cover the whole ladder: `node --test test/harness-*.test.js` (~5 
 - Endgame specials (portal build, nether travel, eye triangulation, end portal, dragon) are sim-tested only; expect first live failures there. Each is a typed special with a world-state check; failures park the goal 15 min and write a note.
 - Nether: no nether-specific survival (lava, ghasts, piglins); first visit died in lava within a minute. Food in the nether is whatever is carried.
 - Datapack mannequins ('A Breach Happened') count as hostile; unhurtable ones are now ignored 10 min after 12 s with no damage (fix223).
+- A Breach Happened datapack can pull the bot into abh:void (exit = sneak) and other abh dims (the_library, deeper_void, truth); harness leaves any non-vanilla dim first by sneaking; other abh dims may need their own exit.
 - Obsidian needs water on lava (fill/pour world ops); the cast-portal fallback for far lava is NOT built.
 - Food in barren biomes: relocate + rotten flesh last resort; untested live.
