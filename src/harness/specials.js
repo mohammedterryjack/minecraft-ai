@@ -146,6 +146,21 @@ const portalNear = (mem, pos, dim) => {
     return !!(mem.knownBlock && mem.knownBlock('nether_portal', pos || null, PORTAL_REACH, dim));
 };
 
+// fix244 (live icefox2000, 5 Dec): landing guard. 45 successful enter_nether / ~116 deaths in 18 h —
+// every death was the same loop: the portal delivered the bot into or next to lava (deaths at y 31-90
+// in the_nether: swim-in-lava, burn, Magma Cube on magma), it burned/drowned, died, respawned and
+// re-entered THE SAME portal forever. Generic rule: on arrival, if the cell the bot occupies or the
+// cell under it is hot (lava/fire/soul_fire/magma/campfire — same hot class as modes.js HOT),
+// the landing is refused: flee back through the portal, and forget the portal pair (memory + site)
+// so the ladder reopens build_nether_portal and findPortalSite builds a portal at a safe site
+// (its Nether exit then generates with obsidian floor / cleared lava instead of this lava pocket).
+const HOT = /^(lava|fire|soul_fire|magma_block|campfire|soul_campfire)$/;
+const hotCell = (bot, p) => { const b = bot.blockAt(p); return !!b && HOT.test(b.name); };
+const landingHot = (bot) => {
+    const p = bot.entity.position;
+    return hotCell(bot, p) || hotCell(bot, p.offset(0, 1, 0)) || hotCell(bot, p.offset(0, -1, 0));
+};
+
 // Walk into the nearest portal of `blockName` and wait for the dimension change.
 export async function usePortal(bot, mem, blockName = 'nether_portal') {
     const from = dimOf(bot);
@@ -168,6 +183,21 @@ export async function usePortal(bot, mem, blockName = 'nether_portal') {
     const to = dimOf(bot);
     if (to !== from) {
         mem.data.portals = mem.data.portals || {};
+        if (landingHot(bot)) {
+            // fix244 landing guard: try to flee back through this portal, then forget the pair either
+            // way — a portal that lands you in lava must not stay "known" (live 4-5 Dec: the bot
+            // re-entered the SAME lava-lake portal ~45x).
+            const m2 = await scanNearby(bot, { r: 24, dy: 12 });
+            const back = m2.has(blockName) ? m2.get(blockName).pos : null;
+            if (back) {
+                await skills.goToPosition(bot, back.x + 0.5, back.y + 1, back.z + 0.5, 0).catch(() => {});
+                for (let i = 0; i < 20 && dimOf(bot) === to; i++) { await sleep(1000); if (bot.interrupt_code) break; }
+            }
+            delete mem.data.portals[from]; delete mem.data.portals[to];
+            delete mem.data.portalSite; setPortalSite(null);
+            if (mem.forgetBlockNear) { mem.forgetBlockNear(blockName, target, 6); if (back) mem.forgetBlockNear(blockName, back, 6); }
+            return { detail: `landing in ${to} is lava/fire — portal pair forgotten, ${dimOf(bot) === from ? `fled back to ${from}` : `refusing to stay in ${to}`}` };
+        }
         mem.data.portals[from] = { x: Math.floor(target.x), y: Math.floor(target.y), z: Math.floor(target.z) };   // the way back
         mem.data.portals[to] = { x: Math.floor(bot.entity.position.x), y: Math.floor(bot.entity.position.y), z: Math.floor(bot.entity.position.z) };
         mem.data.visited = mem.data.visited || {}; mem.data.visited[to] = new Date().toISOString();

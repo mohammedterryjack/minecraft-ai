@@ -672,13 +672,13 @@ export async function defendSelf(bot, range=9) {
         await equipHighestAttack(bot);
         if (bot.entity.position.distanceTo(enemy.position) >= 4 && enemy.name !== 'creeper' && enemy.name !== 'phantom') {
             try {
-                bot.pathfinder.setMovements(new pf.Movements(bot));
+                bot.pathfinder.setMovements(world.withHotAvoidance(new pf.Movements(bot), bot));
                 await bot.pathfinder.goto(new pf.goals.GoalFollow(enemy, 3.5), true);
             } catch (err) {/* might error if entity dies, ignore */}
         }
         if (bot.entity.position.distanceTo(enemy.position) <= 2) {
             try {
-                bot.pathfinder.setMovements(new pf.Movements(bot));
+                bot.pathfinder.setMovements(world.withHotAvoidance(new pf.Movements(bot), bot));
                 let inverted_goal = new pf.goals.GoalInvert(new pf.goals.GoalFollow(enemy, 2));
                 await bot.pathfinder.goto(inverted_goal, true);
             } catch (err) {/* might error if entity dies, ignore */}
@@ -763,6 +763,8 @@ function _blockDropName(bot, block) {
 // in-water travel (index.js isInWater -> jump propulsion).
 const _swimDirs = [{ x: 1, z: 0 }, { x: 0, z: -1 }, { x: -1, z: 0 }, { x: 0, z: 1 }];
 export class SwimMovements extends pf.Movements {
+    // fix244: hot cells are never traversable — see world.withHotAvoidance (called at every
+    // Movements construction site below).
     _getMoveSwim(node, neighbors) {
         const water = this.bot.registry.blocksByName.water.id;
         const feet = this.getBlock(node, 0, 0, 0);
@@ -817,7 +819,7 @@ export class SwimMovements extends pf.Movements {
 }
 
 function _survivalMovements(bot, {dig = true} = {}) {
-    const m = new SwimMovements(bot);
+    const m = world.withHotAvoidance(new SwimMovements(bot), bot);
     m.canDig = dig;
     m.canOpenDoors = true;
     m.allowParkour = true;
@@ -922,7 +924,7 @@ export async function collectBlock(bot, blockType, num=1, exclude=null) {
 
     let collected = 0;
 
-    const movements = new pf.Movements(bot);
+    const movements = world.withHotAvoidance(new pf.Movements(bot), bot);
     movements.dontMineUnderFallingBlock = false;
     movements.dontCreateFlow = true;
 
@@ -1106,7 +1108,7 @@ export async function breakBlockAt(bot, x, y, z) {
 
         if (outOfReach(bot, block.position)) {
             let pos = block.position;
-            let movements = new pf.Movements(bot);
+            let movements = world.withHotAvoidance(new pf.Movements(bot), bot);
             movements.canPlaceOn = false;
             movements.allow1by1towers = false;
             bot.pathfinder.setMovements(movements);
@@ -1310,7 +1312,7 @@ export async function placeBlock(bot, blockType, x, y, z, placeOn='bottom', dont
     if (outOfReach(bot, targetBlock.position)) {
         // too far
         let pos = targetBlock.position;
-        let movements = new pf.Movements(bot);
+        let movements = world.withHotAvoidance(new pf.Movements(bot), bot);
         bot.pathfinder.setMovements(movements);
         await goToGoal(bot, new pf.goals.GoalNear(pos.x, pos.y, pos.z, 3));
     }
@@ -2691,7 +2693,7 @@ export async function followPlayer(bot, username, distance=4) {
     if (!player)
         return false;
 
-    const move = new pf.Movements(bot);
+    const move = world.withHotAvoidance(new pf.Movements(bot), bot);
     move.digCost = 10;
     bot.pathfinder.setMovements(move);
     let doorCheckInterval = startDoorInterval(bot);
@@ -2756,10 +2758,10 @@ export async function moveAway(bot, distance) {
     const pos = bot.entity.position;
     let goal = new pf.goals.GoalNear(pos.x, pos.y, pos.z, distance);
     let inverted_goal = new pf.goals.GoalInvert(goal);
-    bot.pathfinder.setMovements(new pf.Movements(bot));
+    bot.pathfinder.setMovements(world.withHotAvoidance(new pf.Movements(bot), bot));
 
     if (bot.modes.isOn('cheat')) {
-        const move = new pf.Movements(bot);
+        const move = world.withHotAvoidance(new pf.Movements(bot), bot);
         const path = await bot.pathfinder.getPathTo(move, inverted_goal, 10000);
         let last_move = path.path[path.path.length-1];
         if (last_move) {
@@ -2804,7 +2806,7 @@ export async function moveAwayFromEntity(bot, entity, distance=16) {
      **/
     let goal = new pf.goals.GoalFollow(entity, distance);
     let inverted_goal = new pf.goals.GoalInvert(goal);
-    bot.pathfinder.setMovements(new pf.Movements(bot));
+    bot.pathfinder.setMovements(world.withHotAvoidance(new pf.Movements(bot), bot));
     await bot.pathfinder.goto(inverted_goal);
     return true;
 }
@@ -2823,7 +2825,7 @@ export async function avoidEnemies(bot, distance=16) {
     while (enemy) {
         const follow = new pf.goals.GoalFollow(enemy, distance+1); // move a little further away
         const inverted_goal = new pf.goals.GoalInvert(follow);
-        bot.pathfinder.setMovements(new pf.Movements(bot));
+        bot.pathfinder.setMovements(world.withHotAvoidance(new pf.Movements(bot), bot));
         bot.pathfinder.setGoal(inverted_goal, true);
         await new Promise(resolve => setTimeout(resolve, 500));
         enemy = world.getNearestEntityWhere(bot, entity => mc.isHostile(entity), distance);
@@ -3006,7 +3008,7 @@ export async function tillAndSow(bot, x, y, z, seedType=null) {
     // if distance is too far, move to the block
     if (outOfReach(bot, block.position)) {
         let pos = block.position;
-        bot.pathfinder.setMovements(new pf.Movements(bot));
+        bot.pathfinder.setMovements(world.withHotAvoidance(new pf.Movements(bot), bot));
         await goToGoal(bot, new pf.goals.GoalNear(pos.x, pos.y, pos.z, 3));
     }
     if (!bot.canSeeBlock(block) || outOfReach(bot, block.position)) await _reachBlock(bot, block);
@@ -3182,7 +3184,7 @@ export async function activateNearestBlock(bot, type) {
     }
     if (outOfReach(bot, block.position)) {
         let pos = block.position;
-        bot.pathfinder.setMovements(new pf.Movements(bot));
+        bot.pathfinder.setMovements(world.withHotAvoidance(new pf.Movements(bot), bot));
         await goToGoal(bot, new pf.goals.GoalNear(pos.x, pos.y, pos.z, 3));
     }
     if (!bot.canSeeBlock(block) || outOfReach(bot, block.position)) await _reachBlock(bot, block);
