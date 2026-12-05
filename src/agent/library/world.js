@@ -13,8 +13,10 @@ const require = createRequire(import.meta.url);
 // With one exception it is never called — but the ctor condition already lets any Movements built
 // inside a lava pocket plan routes ACROSS lava. Pin the hot blocks for every Movements instance.
 export function withHotAvoidance(m, bot) {
+    const byName = bot.registry && bot.registry.blocksByName;
+    if (!byName) return m;
     for (const n of ['lava', 'fire', 'soul_fire', 'magma_block', 'campfire', 'soul_campfire']) {
-        const b = bot.registry.blocksByName[n];
+        const b = byName[n];
         if (b) m.blocksToAvoid.add(b.id);
     }
     return m;
