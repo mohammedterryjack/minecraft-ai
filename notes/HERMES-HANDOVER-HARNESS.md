@@ -119,3 +119,7 @@ Sim tests that cover the whole ladder: `node --test test/harness-*.test.js` (~5 
 - test/fix223-mob-source-presence.test.js: was an untracked deploy-tree relic; its two
   lenient mobPresent expectations contradicted the fix229 strict contract (live planner never
   calls it with a mis-shaped state); synced to the strict contract and committed (PR #243).
+
+## Update 2026-12-05 ~15:05 GMT (PR #244 merged + deployed)
+- fix244 deployed (c398b943): landing guard in usePortal (lava/fire landing -> flee back through the portal, portal pair + site forgotten so the ladder reopens build_nether_portal at a safe site) + withHotAvoidance (hot blocks stay in blocksToAvoid in EVERY Movements, closing the 2.4.5 "plan across lava while in lava" hole; full suite 1705/0).
+- Watch next nether trip: entry should now END either at a safe landing (hunt/relocate proceeds; no route may cross lava) or as a refused landing + forgotten portal (expect a "landing in the_nether is lava/fire" detail, then a rebuild at a new site). Secondary to watch: the 64x "AssertionError invalid operation" (prismarine-windows acceptClick via moveSlotItem in self_defense) — not yet touched.
