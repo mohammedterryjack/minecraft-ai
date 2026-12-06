@@ -6,19 +6,32 @@ import { carriedSlots } from '../../utils/carried.js';
 import { itemSourceBlocks } from '../../utils/item_sources.js';
 
 const require = createRequire(import.meta.url);
+
+// fix245 B: the hot cells that must never be standable/traversable (same set as modes.HOT).
+const HOT_AVOID_BLOCKS = ['lava', 'fire', 'soul_fire', 'magma_block', 'campfire', 'soul_campfire'];
+
 // fix244 (live icefox2000, 5 Dec, Nether): pathfinder treated lava as traversable while the bot stood
 // in or next to it — 24 deaths "tried to swim in lava" + 7 burned on a single portal landing.
 // mineflayer-pathfinder 2.4.5 only adds lava to blocksToAvoid when the bot is NOT in lava
 // (movements.js ctor) and its updateLavaAvoidance() re-opens that gap while standing in lava.
 // With one exception it is never called — but the ctor condition already lets any Movements built
 // inside a lava pocket plan routes ACROSS lava. Pin the hot blocks for every Movements instance.
+// fix245 B (live icefox2000, 6 Dec, 34 swim-in-lava + 19 burn deaths AFTER #244): the exception
+// IS reached — pathfinder's bot.pathfinder.getPathTo calls movements.updateLavaAvoidance() before
+// EVERY compute (index.js:64-71), and mindcraft's goToGoal (skills.js), moveAway and findSafeBlock
+// plan through it. So a bot standing in lava re-opened the gap on its own escape path and re-plan
+// crossed the lava sea (deaths "tried to swim in lava to escape Magma Cube"). The pin must be
+// EFFECTIVE AT COMPUTE TIME, not only at construction: the override below makes every later
+// updateLavaAvoidance() call re-add the hot ids (never erase them), so blocksToAvoid — which
+// Movements.getBlock consults live for the safe flag — stays closed for the instance's lifetime.
 export function withHotAvoidance(m, bot) {
     const byName = bot.registry && bot.registry.blocksByName;
     if (!byName) return m;
-    for (const n of ['lava', 'fire', 'soul_fire', 'magma_block', 'campfire', 'soul_campfire']) {
-        const b = byName[n];
-        if (b) m.blocksToAvoid.add(b.id);
-    }
+    const hotIds = HOT_AVOID_BLOCKS.map(n => byName[n]?.id).filter(id => id !== undefined);
+    for (const id of hotIds) m.blocksToAvoid.add(id);
+    m.updateLavaAvoidance = () => {
+        for (const id of hotIds) m.blocksToAvoid.add(id);
+    };
     return m;
 }
 
