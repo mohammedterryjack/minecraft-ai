@@ -47,3 +47,14 @@
 - deaths: `grep "tried to swim in lava\|burned to death" logs/mindcraft.log` count frozen vs
   pre-deploy (compare `wc -l` of the same pattern before/after).
 - if the agent crash-loops (>=3 exits in ~5 min): rollback settings.js decision:'planner', kickstart, then re-diagnose.
+
+## Post-deploy window (10 min after kickstart, deploy 220ec223)
+- Clean on all markers: 0 process exits, 0 new `blockAt is -` (total stayed 4), 0 AssertionError,
+  0 DECIDE fallbacks; deaths 1 in 10 min (deepslate flee burn at -113,-9,55 during self_preservation
+  flee at 5->0 HP) vs ~31 in the previous ~3.7 h; 2 x "no traversable route" = PATH_FAIL working.
+- NEXT STEP if a burn/swim death recurs: reproduce via the goToGoal blind fallback
+  ("Path not found, but attempting to navigate anyway using destructive movements", skills.js ~1930) —
+  prove a blind hop crossed a hot cell before patching; the pinned set covers A* plans, not
+  straightLineTo blind walking.
+- Chat-model latency: some DECIDE calls now 90-113 s (was ~1.8 s avg) with 0 fallbacks — watch; if it
+  starves the loop, raise it with Mo (model host latency, not code).
