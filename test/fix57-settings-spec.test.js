@@ -8,6 +8,7 @@
  */
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
+import { performance } from 'node:perf_hooks';
 import { readFileSync } from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -65,32 +66,46 @@ describe('fix57: settings_spec.json (mindserver load path)', () => {
     });
 });
 
-describe('fix57: bot_api_timing logs only past the recorded durations of that method', () => {
-    it('throws when no duration store is attached, and a non-object store is rejected', () => {
+describe('fix57: bot_api_timing logs only past the recorded durations of that method (fix245 A: monotonic clock, instrumentation never throws)', () => {
+    // fix245 A: elapsed time is measured with perf_hooks performance.now (monotonic), and the
+    // wrapper must never throw into the wrapped call (the live crash was an instrumentation throw
+    // escaping into pathfinder A*). These cases drive the SAME clock object the wrapper reads.
+    const withClock = (reads, fn) => {
+        const real = performance.now;
+        const seq = reads.slice();
+        performance.now = () => (seq.length ? seq.shift() : real());
+        try { return fn(); } finally { performance.now = real; }
+    };
+    it('rejects a non-object store, and a missing store degrades to a warn instead of killing the call', () => {
         assert.throws(() => setBotApiDurationStore(null), /duration store must be an object/);
         assert.throws(() => setBotApiDurationStore([]), /duration store must be an object/);
         _clearBotApiDurationStoreForTest();
         const bot = { blockAt() { return null; } };
         const timed = wrapBotForApiTiming(bot);
-        assert.throws(() => timed.blockAt(), /duration store is not attached/);
+        const warns = [];
+        const warn = console.warn;
+        console.warn = (...a) => warns.push(a.map(String).join(' '));
+        let result;
+        try { result = timed.blockAt(); } finally { console.warn = warn; }
+        assert.strictEqual(result, null, 'the call itself must still answer');
+        assert.equal(warns.length, 1, 'the instrumentation failure is loud exactly once');
+        assert.match(warns[0], /\[bot-api\] timing instrumentation failed/);
     });
 
     it('the first call is recorded and does not log, and a later call within that maximum does not log', () => {
         const store = {};
         setBotApiDurationStore(store);
-        const realNow = Date.now;
-        let now = 1_000;
-        Date.now = () => now;
         const logs = [];
         const orig = console.log;
         console.log = (...a) => logs.push(a.map(String).join(' '));
-        const bot = { blockAt() { now += 4; return null; } };
+        const bot = { blockAt() { return null; } };
         try {
             const timed = wrapBotForApiTiming(bot);
-            timed.blockAt();
-            timed.blockAt();
+            withClock([0, 4, 10, 14], () => {
+                timed.blockAt(); // 4 ms, first call of blockAt: recorded, no log (fix148)
+                timed.blockAt(); // 4 ms again: not past the recorded maximum -> no log
+            });
         } finally {
-            Date.now = realNow;
             console.log = orig;
         }
         assert.deepStrictEqual(logs.filter((l) => l.includes('[bot-api]')), []);
@@ -101,20 +116,17 @@ describe('fix57: bot_api_timing logs only past the recorded durations of that me
     it('a call longer than every recorded call of that method logs the recorded maximum', () => {
         const store = {};
         setBotApiDurationStore(store);
-        const realNow = Date.now;
-        let now = 1_000;
-        Date.now = () => now;
         const logs = [];
         const orig = console.log;
         console.log = (...a) => logs.push(a.map(String).join(' '));
-        const bot = { blockAt() { now += 4; return null; } };
+        const bot = { blockAt() { return null; } };
         try {
             const timed = wrapBotForApiTiming(bot);
-            timed.blockAt();
-            bot.blockAt = () => { now += 9; return null; };
-            timed.blockAt();
+            withClock([0, 4, 10, 19], () => {
+                timed.blockAt(); // 4 ms recorded
+                timed.blockAt(); // 9 ms: past the recorded 4 ms
+            });
         } finally {
-            Date.now = realNow;
             console.log = orig;
         }
         const apiLogs = logs.filter((l) => l.includes('[bot-api]'));
