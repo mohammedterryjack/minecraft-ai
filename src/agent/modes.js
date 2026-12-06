@@ -299,6 +299,19 @@ const modes_list = [
         on: true,
         active: false,
         update: async function (agent) {
+            const bot = agent.bot;
+            // fix246 R3: do not START a fight we cannot win. Same one-shot-kill rule as self_preservation's
+            // dying branch and defendSelf's disengage: if a mob that can end us is actively hitting us
+            // (Magma Cubes on lava, the invulnerable disguised "Figures"), flee (moveAway 20) instead of
+            // chasing with a shielded/off-hand-less bot — the fight-then-flee handoff was exactly where
+            // run 611 died (health 3->0 while a mode handoff waited on defendSelf).
+            if (bot.lastDamageTime && Date.now() - bot.lastDamageTime < 3000 && (bot.health < 5 || bot.lastDamageTaken >= bot.health)) {
+                say(agent, 'Too strong for me right now — running.');
+                execute(this, agent, async () => {
+                    await skills.moveAway(bot, 20);
+                });
+                return;
+            }
             const enemy = world.getNearestEntityWhere(agent.bot, entity => mc.isHostile(entity), 8);
             if (enemy && await world.isClearPath(agent.bot, enemy)) {
                 say(agent, `Fighting ${enemy.name}!`);

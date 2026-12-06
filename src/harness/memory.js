@@ -103,6 +103,35 @@ export class HarnessMemory {
         this.data.notes.push({ t: this.now(), text: text.slice(0, 200) });
         if (this.data.notes.length > 50) this.data.notes.shift();
     }
+    // fix246 R2: kill-zone distrust. Death points cluster (a lake, a lava shelf, a mob camp): every death within
+    // 24 manhattan of the last stays ONE spot record {dim,x,y,z,n,fails,t}. n = deaths at/around the spot,
+    // fails = recoveries that verified FALSE there (NO_PATH stop or empty spot). buildOptions stops offering the
+    // recover walk-back once n>=2 or fails>=2, and deathLine says why. This is a hint with decay, not a ban:
+    // the cap is 8 spots, entries are replaced by newer death clusters, and a NEW death point resets the focus.
+    deathTrust(pos, dim = 'overworld') {
+        if (!pos) return null;
+        const s = (this.data.deathSpots || []).find(s => s.dim === dim
+            && Math.abs(s.x - Math.round(pos.x)) + Math.abs(s.y - Math.round(pos.y)) + Math.abs(s.z - Math.round(pos.z)) <= 24);
+        if (!s) return null;
+        return { n: s.n, fails: s.fails || 0 };
+    }
+    markDeath(pos, dim = 'overworld') {
+        if (!pos) return;
+        const sp = this.data.deathSpots || (this.data.deathSpots = []);
+        const x = Math.round(pos.x), y = Math.round(pos.y), z = Math.round(pos.z);
+        const s = sp.find(s => s.dim === dim && Math.abs(s.x - x) + Math.abs(s.y - y) + Math.abs(s.z - z) <= 24);
+        if (s) { s.n += 1; s.fails = 0; s.t = this.now(); }
+        else {
+            sp.push({ dim, x, y, z, n: 1, fails: 0, t: this.now() });
+            if (sp.length > 8) sp.shift();   // bounded: nothing is banned forever
+        }
+    }
+    markRecoverFail(pos, dim = 'overworld') {
+        if (!pos) return;
+        const s = (this.data.deathSpots || []).find(s => s.dim === dim
+            && Math.abs(s.x - Math.round(pos.x)) + Math.abs(s.y - Math.round(pos.y)) + Math.abs(s.z - Math.round(pos.z)) <= 24);
+        if (s) { s.fails = (s.fails || 0) + 1; s.t = this.now(); }
+    }
     logEvent(kind, row) {
         const day = new Date(this.now()).toISOString().slice(0, 10);
         fs.appendFileSync(path.join(this.dir, `${kind}-${day}.jsonl`), JSON.stringify({ t: new Date(this.now()).toISOString(), v: HARNESS_VERSION, ...row }) + '\n');
