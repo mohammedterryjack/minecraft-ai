@@ -9,6 +9,24 @@
  */
 import { mainThreadWatchdogStarted, noteMainThreadCall } from './main_thread_watchdog.js';
 import { Vec3 } from 'vec3';
+import { performance } from 'node:perf_hooks';
+
+// fix245 A: timing instrumentation must never kill the agent. Live 6 Dec (run 605-607): a wall-clock
+// step back (NTP) made Date.now() go backwards, done() computed ms = -66, noteBotApiDuration threw
+// inside pathfinder's getNeighbors, and the uncaught exception exited the agent (4x). perf_hooks
+// performance.now() is the monotonic high-resolution timer Node documents for elapsed-time
+// measurement (nodejs.org/docs/latest-v20.x/api/perf_hooks.html); Date.now() is documented as wall
+// clock and may jump. The instrumentation is also wrapped in try/catch below so no timing helper
+// can ever throw into a wrapped bot call — instrumentation failure degrades to one warn line, not
+// a process exit (loud once, never fatal).
+const _instrumentationErrors = new Set();
+function instrumentationFailed(where, err) {
+    const key = `${where}: ${err && err.message ? err.message : String(err)}`;
+    if (!_instrumentationErrors.has(key)) {
+        _instrumentationErrors.add(key);
+        console.warn(`[bot-api] timing instrumentation failed at ${key}; call proceeds untracked`);
+    }
+}
 
 // fix96: one argument as the kill evidence shows it: primitives as they are, a function as its name, an object by its
 // own primitive fields (a Vec3 is x,y,z; findBlocks options show maxDistance and count). Nothing is stringified deeply,
@@ -126,26 +144,44 @@ export function wrapBotForApiTiming(bot) {
             return function timedBotApi(...args) {
                 if (prop === 'findBlocks' || prop === 'findBlock') assertFindBlocksOptions(args[0], String(prop));
                 if (prop === 'blockAt' && args.length > 0) args[0] = coercePositionArg(args[0]);
-                const t0 = Date.now();
+                // fix245 A: monotonic elapsed time only; wall-clock jumps must not produce a negative duration.
+                const t0 = performance.now();
                 const done = () => {
-                    const ms = Date.now() - t0;
-                    const over = noteBotApiDuration(String(prop), ms);
-                    if (!over) return;
-                    const ctx = tr.__psnStackStr != null ? String(tr.__psnStackStr) : '(no PSN trace)';
-                    console.log(`[bot-api] ${String(prop)} ${ms}ms exceeds the longest recorded ${String(prop)} call (${over.max}ms across ${over.n} call(s)) ctx=${ctx}`);
+                    // fix245 A: nothing in this block may throw into the wrapped call (pathfinder calls
+                    // blockAt through this proxy from A*; a throw here surfaced as an uncaughtException
+                    // and exited the agent — the crash this fix removes).
+                    try {
+                        const ms = performance.now() - t0;
+                        const over = noteBotApiDuration(String(prop), ms);
+                        if (!over) return;
+                        const ctx = tr.__psnStackStr != null ? String(tr.__psnStackStr) : '(no PSN trace)';
+                        console.log(`[bot-api] ${String(prop)} ${ms}ms exceeds the longest recorded ${String(prop)} call (${over.max}ms across ${over.n} call(s)) ctx=${ctx}`);
+                    } catch (e) {
+                        instrumentationFailed(`note(${String(prop)})`, e);
+                    }
                 };
                 let ret;
                 // fix96: the watchdog worker reads this while the main thread is blocked inside the call
-                const noted = mainThreadWatchdogStarted();
-                if (noted) noteMainThreadCall(`${String(prop)}(${args.map(describeApiArg).join(', ')}) ctx=${tr.__psnStackStr != null ? String(tr.__psnStackStr) : '(no PSN trace)'}`);
+                let noted = false;
+                try {
+                    noted = mainThreadWatchdogStarted();
+                    if (noted) noteMainThreadCall(`${String(prop)}(${args.map(describeApiArg).join(', ')}) ctx=${tr.__psnStackStr != null ? String(tr.__psnStackStr) : '(no PSN trace)'}`);
+                } catch (e) {
+                    noted = false;
+                    instrumentationFailed(`noteMainThreadCall(open ${String(prop)})`, e);
+                }
                 try {
                     ret = raw.apply(tr, args);
                 } catch (e) {
-                    if (noted) noteMainThreadCall('');
+                    if (noted) {
+                        try { noteMainThreadCall(''); } catch (e2) { instrumentationFailed(`noteMainThreadCall(close ${String(prop)})`, e2); }
+                    }
                     done();
                     throw e;
                 }
-                if (noted) noteMainThreadCall('');
+                if (noted) {
+                    try { noteMainThreadCall(''); } catch (e2) { instrumentationFailed(`noteMainThreadCall(close ${String(prop)})`, e2); }
+                }
                 if (ret && typeof ret.then === 'function') {
                     return ret.then(
                         (v) => {
