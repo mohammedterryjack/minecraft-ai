@@ -173,6 +173,7 @@ export class Harness {
         let lava = false;
         try { const b = bot.blockAt(seen.pos); lava = !!b && /lava/.test(b.name); } catch (e) {}
         this.mem.data.lastDeath = { t: Date.now(), pos: { x: Math.round(seen.pos.x), y: Math.round(seen.pos.y), z: Math.round(seen.pos.z) }, dim: seen.dim, inv: seen.inv, lava };
+        this.mem.markDeath(seen.pos, seen.dim);   // fix246 R2: cluster deaths per spot (kill-zone distrust, see memory.js)
         this.mem.save();
         console.log(`[harness] death recorded at ${this.mem.data.lastDeath.pos.x},${this.mem.data.lastDeath.pos.y},${this.mem.data.lastDeath.pos.z} (${seen.dim})${lava ? ' in lava' : ''}`);
     }
@@ -219,6 +220,7 @@ export class Harness {
         st.pourableLava = () => { if (pl === null) { try { pl = fluidSources(bot, 'lava', 32).some(b => pourable(bot, b)); } catch (e) { pl = true; } } return pl; };
         st.framePlaced = framePlaced(bot);
         st.death = deathInfo(this.mem.data.lastDeath, st);
+        if (st.death) st.death.trust = this.mem.deathTrust(st.death.pos, st.death.dim);   // fix246 R2: kill-zone distrust
         if (!(typeof st.health === 'number' && st.health <= 0)) this._lastSeen = { inv: { ...st.inv }, pos: here.clone(), dim };
         st.specialDone = (name) => !!(SPECIAL_DONE[name] && SPECIAL_DONE[name](st, mem));
         st.everDone = (key) => !!(mem.data.done && mem.data.done[key]);
@@ -458,6 +460,7 @@ export class Harness {
             this.consecutive.set(sk, n);
             this.mem.logEvent('failures', { goal: goal.key, action: step.action, target, verdict: v.verdict, failure: v.failure, by: run.interruptedBy ? String(run.interruptedBy.by || run.interruptedBy.kind || run.interruptedBy) : null, pos: fmtPos(state.pos), detail, out });
             if (step.action === 'collect' && v.failure === 'NO_TARGET') this.mem.forgetBlockNear(step.block, state.pos, 48);
+            if (step.action === 'recover' && v.verdict === 'FALSE' && step.pos) this.mem.markRecoverFail(step.pos, state.dim);   // fix246 R2
             if (n >= (v.verdict === 'UNKNOWN' ? 3 : 2)) {
                 // Two verified failures of the same step: ban that edge for 10 min so the planner routes around it.
                 const banKind = step.action === 'collect' ? 'collect' : step.action;

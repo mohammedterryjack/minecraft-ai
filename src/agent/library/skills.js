@@ -655,8 +655,12 @@ export async function defendSelf(bot, range=9) {
             bot.pvp.stop();
             mc.ignoreEnemy(enemy);
             log(bot, `Gave up on ${enemy.name}: no damage dealt in ${NO_HURT_MS / 1000}s (invulnerable or unreachable); ignoring it for 10 min.`);
-            enemy = world.getNearestEntityWhere(bot, entity => mc.isHostile(entity), range);
-            continue;
+            // fix246 R3: do not stand next to what we cannot hurt. The keep-attacking loop re-entered here
+            // (or re-found the ignored mob after the 10-min window) and run 611 died at 2-3 HP repeatedly while
+            // "Fighting mannequin" -> stuck -> free cycled. An enemy that cannot be hurt AND can hurt us is not
+            // a fight — flee 20 blocks (A* routes around lava/water here, same as the disengage branch below).
+            await moveAway(bot, 20);
+            return false;
         }
         // fix179: do not fight to the death. defendSelf chased crossbow mobs (Pillager)
         // forever — died 3x "shot by Pillager" (mindcraft.log 22-23 Nov) because the loop

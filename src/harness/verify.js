@@ -41,8 +41,22 @@ export function verify(step, before, after, run) {
         case 'equip':
             // Verified by the slot, not the text: the item is no longer in gearToEquip's list (worn).
             ok = !!(after.gearNext !== undefined && after.gearNext !== step.item); break;
-        case 'recover':
-            gained = Object.values(d).reduce((a, n) => a + (n > 0 ? n : 0), 0); ok = gained > 0; break;
+        case 'recover': {
+            // fix246 R1: recover is only worth doing while there is something to pick up AT the death spot.
+            // `ok = gained > 0` verified TRUE with NO_PATH + 0 stacks (incidental pickups on the way counted):
+            // p(recover) stayed high, the failure counters stayed silent, and the LLM kept re-walking into the
+            // kill zone that had just killed it (Dec 6 run 611: drowned twice at (3,23,55), slain by Red Figure
+            // twice near -30,27,116/-27,27,112, died twice near -25,-60,25 — each second death happened on the
+            // walk back to the death point). Not arrived -> FALSE PATH_FAIL; arrived over an empty spot
+            // (drops burned/despawned) -> FALSE NO_TARGET, so both feed the learned p and the ban/park gates.
+            const dp = step.pos, ap = after.pos;
+            if (!dp || !ap) return { verdict: 'FALSE', failure: 'NO_TARGET', gained: 0 };
+            if (Math.hypot(ap.x - dp.x, ap.y - dp.y, ap.z - dp.z) > 8) return { verdict: 'FALSE', failure: 'PATH_FAIL', gained: 0 };
+            gained = Object.values(d).reduce((a, n) => a + (n > 0 ? n : 0), 0);
+            ok = gained > 0;
+            if (!ok) return { verdict: 'FALSE', failure: 'NO_TARGET', gained: 0 };
+            break;
+        }
         case 'surface':
             ok = !after.headInWater; gained = ok ? 1 : 0; break;
         case 'leaveDim':

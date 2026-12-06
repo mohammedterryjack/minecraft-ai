@@ -116,7 +116,11 @@ export function buildOptions(h, state, hint, { stepLabel, stepTarget }) {
         if (/_log$/.test(name) && v.d2 <= 24 * 24) { add(stepOpt({ action: 'collect', block: name, item: name, count: 4 }, `${name}:4`)); break; }
     }
     const dt = state.death;
-    if (dt && dt.dropsLikely && dt.dist != null && dt.dist <= 160 && Object.keys(dt.lost).length) add(stepOpt({ action: 'recover', pos: dt.pos, target: 'death' }, 'recover'));
+    // fix246 R2: do not offer a walk back into a KILL ZONE — a spot that already killed the bot 2+ times, or where
+    // 2+ recoveries verified FALSE (NO_PATH stop / empty spot). The old gate verified nothing: the same death point
+    // ate the bot twice at (3,23,55), -30,27,116 and -25,-60,25 in run 611 (the walk back = where it dies again).
+    const distrust = dt && dt.trust && (dt.trust.n >= 2 || (dt.trust.fails || 0) >= 2);
+    if (dt && dt.dropsLikely && dt.dist != null && dt.dist <= 160 && Object.keys(dt.lost).length && !distrust) add(stepOpt({ action: 'recover', pos: dt.pos, target: 'death' }, 'recover'));
     add(stepOpt({ action: 'relocate', dist: 120, target: 'explore' }, 'explore'));
     return out;
 }
@@ -137,7 +141,9 @@ export function lastFailNote(o, recent = [], state = {}) {
 export function deathLine(dt) {
     if (!dt) return '';
     const lost = Object.entries(dt.lost || {}).map(([k, n]) => `${k} ${n}`).join(', ') || 'nothing';
-    return `LAST DEATH: ${Math.round(dt.ago / 60)} min ago at ${dt.pos.x},${dt.pos.y},${dt.pos.z} (${dt.dim}${dt.dist != null ? `, ${dt.dist} blocks away` : ''})${dt.lava ? ' in lava (drops burned)' : ''}; lost: ${lost}. Lost tools/armour must be re-made (the ladder re-opens them)${dt.dropsLikely ? '; drops may still be there' : ''}.`;
+    const distrust = dt.trust && (dt.trust.n >= 2 || (dt.trust.fails || 0) >= 2);
+    const zone = distrust ? ` THIS SPOT KILLED YOU ${dt.trust.n}x${(dt.trust.fails || 0) >= 2 ? ` and ${dt.trust.fails} recoveries there found nothing or went NO_PATH` : ''} — do NOT walk back to it; re-make and re-equip here instead.` : '';
+    return `LAST DEATH: ${Math.round(dt.ago / 60)} min ago at ${dt.pos.x},${dt.pos.y},${dt.pos.z} (${dt.dim}${dt.dist != null ? `, ${dt.dist} blocks away` : ''})${dt.lava ? ' in lava (drops burned)' : ''}; lost: ${lost}. Lost tools/armour must be re-made (the ladder re-opens them)${dt.dropsLikely ? '; drops may still be there' : ''}.${zone}`;
 }
 
 export function buildPrompt(h, state, options, { recent = [], goalLine = '' } = {}) {
