@@ -127,3 +127,11 @@ Sim tests that cover the whole ladder: `node --test test/harness-*.test.js` (~5 
 ## Update 2026-12-06 ~09:20 GMT (fix245)
 - fix245 A: monotonic clock (perf_hooks) + timing instrumentation can no longer throw into wrapped calls (src/utils/bot_api_timing.js) — kills the run-605→607 `duration of blockAt is -66` crash loop (4 exits).
 - fix245 B: hot cells are now PINNED IN blocksToAvoid at compute time (withHotAvoidance replaces updateLavaAvoidance, which erased lava on every path compute while standing in lava) — closes the post-#244 swim-in-lava hole (34+8 swim + 19 burn deaths). Escapes may now end in honest PATH_FAIL near lava instead of deaths; watch counts via notes/fix245-timing-and-lava.md.
+
+## Update 2026-12-06 ~15:30 GMT (PR #246 merged + deployed, commit 0ae425d5)
+- fix246 (kill-zone distrust + honest recover verify + no-unwinnable-fights) live; full suite 1739/1739; details notes/fix246-death-loops.md.
+  First window: bot re-enters the Nether on its own (blaze hunt) instead of re-tiering; deaths dropped to ~3/10min during the hunt chain (was ~10/h re-tier loop).
+- NEXT STEP if hunt deaths persist: the remaining kill chain is the OPEN NETHER DESIGN QUESTION (spawner/portal landing chosen on top of lava shelves,
+  y74-96; escapeLava bounded blind sprint can't cross a lava sea). That is a design question for Mo (verify/choose the nether-side landing cell),
+  NOT a per-step survival patch — do not add more per-mob/per-Y fallbacks. Red/Black Figure = invulnerable disguised mannequin (fix5 detection);
+  history memory ("NO combat...") is dormant under brain=harness — the real blocker was recover-verify lying (fixed) + park loop (see fix246 note task-3).
