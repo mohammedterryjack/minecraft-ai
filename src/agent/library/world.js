@@ -74,8 +74,9 @@ export function scanStandArea(bot, p) {
 // the portal somewhere else, far enough away to land elsewhere in the Nether".
 export const BAD_LANDING_R = 48;
 export function portalColumnLanding(owPos) {
-    const sx = owPos.x < 0 ? -8.5 : 8.5, sz = owPos.z < 0 ? -8.5 : 8.5;
-    return { x: Math.floor(owPos.x / 8) + sx, z: Math.floor(owPos.z / 8) + sz };
+    // column centre ≈ x/8, z/8 (wiki search columns are 9 wide around x/8; the ±4.5 spread
+    // stays inside BAD_LANDING_R=48), floored toward -Infinity so negatives mirror cleanly.
+    return { x: Math.floor(owPos.x / 8), z: Math.floor(owPos.z / 8) };
 }
 export function landingBadNear(badList, owPos) {
     if (!Array.isArray(badList) || !badList.length || !owPos) return false;
