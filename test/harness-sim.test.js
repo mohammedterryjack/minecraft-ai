@@ -56,6 +56,7 @@ function sim({ world = ['oak_log', 'stone', 'coal_ore', 'iron_ore', 'diamond_ore
         },
         kill: async (b, step) => { add(step.item, step.count); return { detail: 'sim kill' }; },
         find: async () => ({ detail: 'nothing new' }),
+        hunt: async () => ({ detail: 'nothing new' }),
         eat: async (b, step) => { add(step.item, -1); b.food = 20; return { detail: 'ate' }; },
         tossJunk: async (b, step) => { for (const i of (step.items || [step])) add(i.item, -i.count); return { detail: 'tossed' }; },
         fill: async (b, step) => { add(step.uses, -1); add(step.item, 1); return { detail: 'filled' }; },

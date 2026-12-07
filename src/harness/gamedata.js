@@ -124,6 +124,18 @@ export function makeGameData(registry) {
     return { registry, itemName, recipesFor, sourceBlocks, dropChance, harvestTools, smeltInputs, entitySources, isItem, isBlock };
 }
 
+// fix248: mobs that do NOT ambient-spawn — they exist only at their structure (spawner rooms/bridges).
+// Wandering for them is a dead end (live 7 Dec: ~190 `find blaze` attempts over ~74 h, 0 succeeded —
+// basalt-delta landings contain no fortress; blazes only sit in nether_fortress blaze-spawner rooms,
+// https://minecraft.wiki/w/Blaze#Spawning and /w/Nether_Fortress#Generation). hunt <mob> (actions.js)
+// chases these marker blocks instead of wandering; marker blocks are the structure's signature blocks
+// (nether bricks are unique to the fortress — the same "probe the world, then approach" rule as ores).
+const MOB_HABITATS = {
+    blaze: { structure: 'nether_fortress', markers: ['nether_bricks', 'red_nether_bricks', 'nether_brick_fence', 'nether_brick_stairs', 'red_nether_brick_stairs', 'nether_brick_wall', 'red_nether_brick_wall'] },
+};
+export function habitatName(mob) { const h = MOB_HABITATS[mob]; return h ? h.structure : null; }
+export function habitatBlocks(mob) { const h = MOB_HABITATS[mob]; return h ? h.markers : []; }
+
 // Tool preference: cheapest tier first (copper and gold are skipped by default; they are not on the tech-tree path).
 export const TIER_ORDER = ['wooden', 'stone', 'iron', 'diamond', 'netherite', 'copper', 'golden'];
 export function tierRank(toolName) {

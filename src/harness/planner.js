@@ -263,7 +263,11 @@ export class Planner {
     }
 
     _killOption(item, deficit, sim0, stack, depth) {
-        const ents = this.ctx.gd.entitySources(item).filter(e => !NO_KILL.has(e) && !this.ctx.banned('kill', e) && (this.ctx.entityNear(e) || !this.ctx.banned('find', e)));
+        // fix248: chain = hunt <mob> > kill <mob>. `find <mob>` (random fan-out wander, 4-min budget) could never
+        // reach a spawner-bound mob — 0/715 VERIFYs succeeded for blaze over ~74 h — and every mode pre-empt restarted
+        // it from zero. hunt chases the mob's HABITAT (nether_fortress marker blocks for blaze) or a persistent
+        // straight line, and RESUMES from mem.data.hunt. Actions without habitat (enderman) get the straight line.
+        const ents = this.ctx.gd.entitySources(item).filter(e => !NO_KILL.has(e) && !this.ctx.banned('kill', e) && (this.ctx.entityNear(e) || !this.ctx.banned('hunt', e)));
         if (!ents.length) return null;
         let best = null;
         for (const e of ents) {
@@ -271,7 +275,7 @@ export class Planner {
             const near = this.ctx.entityNear(e);
             const steps = [];
             let cost = 6 * deficit * this.ctx.edgeCost('kill', e);
-            if (!near) { cost += 60 * this.ctx.edgeCost('find', e); steps.push({ action: 'find', kind: 'entity', target: e }); }
+            if (!near) { cost += 60 * this.ctx.edgeCost('hunt', e); steps.push({ action: 'hunt', entity: e, item, count: deficit }); }
             steps.push({ action: 'kill', entity: e, item, count: deficit });
             sim[item] = (sim[item] || 0) + deficit;
             if (!best || cost < best.cost) best = { cost, steps, sim };
