@@ -33,9 +33,9 @@ test/fix247-spot-check.test.js — synthetic blockAt maps (safe shelf, lava shel
 sealed pocket, water pocket) + portalColumnLanding/landingBadNear geometry. Full npm test run.
 
 ## Status
-- [ ] scanStandArea + portalColumnLanding + landingBadNear in world.js (draft ported from
+- [x] scanStandArea + portalColumnLanding + landingBadNear in world.js (draft ported from
       /private/tmp/wt248 uncommitted diff; `p.z + p.z*0 + dz` typo fixed)
-- [ ] usePortal arrival -> scanStandArea + badLandings memory
-- [ ] approachForMelee stand scan
-- [ ] buildNetherPortal bad-landing filter
-- [ ] unit tests + full npm test
+- [x] usePortal arrival -> scanStandArea + badLandings memory
+- [x] approachForMelee stand scan
+- [x] buildNetherPortal bad-landing filter
+- [x] unit tests + full npm test
