@@ -4,6 +4,7 @@
 import * as skills from '../agent/library/skills.js';
 import Vec3 from 'vec3';
 import { scanNearby } from './perception.js';
+import { scanStandArea, portalColumnLanding, landingBadNear } from '../agent/library/world.js';
 
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 const dimOf = (bot) => String(bot.game && bot.game.dimension || 'overworld').replace('minecraft:', '');
@@ -47,7 +48,7 @@ const AIRISH = /^(air|cave_air|short_grass|tall_grass|grass|fern|large_fern|snow
 const isSolid = (b) => !!b && b.boundingBox === 'block' && !/lava|water|leaves/.test(b.name);
 // A place to build: a 4-wide solid floor, the 4x5 frame cells and the interior empty (or plants), and a 2-wide standing
 // spot 2 blocks in front with a floor, so every frame cell is within reach (max ~4.1) from one spot.
-export function findPortalSite(bot, r = 10) {
+export function findPortalSite(bot, r = 10, bad = null) {
     const p = bot.entity.position.floored();
     let best = null, bd = Infinity;
     for (let dy = -3; dy <= 3; dy++) for (let dx = -r; dx <= r; dx++) for (let dz = -r; dz <= r; dz++) {
@@ -58,6 +59,7 @@ export function findPortalSite(bot, r = 10) {
             for (let j = 0; j < 5 && ok; j++) { const b = bot.blockAt(o.offset(i, j, 0)); if (!b || !AIRISH.test(b.name)) ok = false; }
         }
         if (!ok) continue;
+        if (bad && bad(o)) continue;   // fix247: sites whose nether landing column already failed the stand scan are refused
         for (const sz of [-2, 2]) {
             let st = true;
             for (const i of [1, 2]) {
@@ -88,8 +90,16 @@ export async function buildNetherPortal(bot, mem) {
     if ((inv.obsidian || 0) + placedObs < 10 || !inv.flint_and_steel) return { detail: `need 10 obsidian + flint_and_steel (have ${inv.obsidian || 0}${placedObs ? ` + ${placedObs} in the frame` : ''})` };
     const fill = ['cobblestone', 'cobbled_deepslate', 'dirt', 'stone'].find(n => (inv[n] || 0) >= 4);
     if (!fill) return { detail: 'need 4 cobblestone/dirt for frame corners' };
-    if (!site) site = findPortalSite(bot);
-    if (!site) site = { o: bot.entity.position.floored().offset(2, 0, 0), sz: -2, dug: true };   // old behaviour: clear cells
+    if (!site) site = findPortalSite(bot, 10, (o) => landingBadNear(mem.data.badLandings, o));
+    // fix247 (Mo, 7 Dec): sites whose NETHER landing column already failed the stand scan are
+    // refused (mem.data.badLandings, written by usePortal on a refused landing). Portals whose
+    // columns overlap can generate the SAME lava pocket (exit searches the x/8, z/8 column,
+    // https://minecraft.wiki/w/Portal#Mechanics) — so "somewhere else" must be far enough to
+    // pick a different nether search column, not just a different overworld ledge.
+    if (!site) { const dug = bot.entity.position.floored().offset(2, 0, 0);
+        if (landingBadNear(mem.data.badLandings, dug)) return { detail: 'every portal site in reach lands on a nether landing that failed the stand-area scan — walk far away (>=400 blocks) and build where the nether landing column was never tried' };
+        site = { o: dug, sz: -2, dug: true };   // old behaviour: clear cells
+    }
     const o = site.o, L = portalLayout(o);
     mem.data.portalSite = { x: o.x, y: o.y, z: o.z, sz: site.sz, dim: dimOf(bot) }; mem.save && mem.save();
     setPortalSite(mem.data.portalSite);
@@ -154,12 +164,8 @@ const portalNear = (mem, pos, dim) => {
 // the landing is refused: flee back through the portal, and forget the portal pair (memory + site)
 // so the ladder reopens build_nether_portal and findPortalSite builds a portal at a safe site
 // (its Nether exit then generates with obsidian floor / cleared lava instead of this lava pocket).
-const HOT = /^(lava|fire|soul_fire|magma_block|campfire|soul_campfire)$/;
-const hotCell = (bot, p) => { const b = bot.blockAt(p); return !!b && HOT.test(b.name); };
-const landingHot = (bot) => {
-    const p = bot.entity.position;
-    return hotCell(bot, p) || hotCell(bot, p.offset(0, 1, 0)) || hotCell(bot, p.offset(0, -1, 0));
-};
+// fix247 (Mo): the 3-cell hotCell probe is REPLACED by world.scanStandArea — the same stand-area
+// scan the hunt stand choice uses: on/in lava, ringed on >=2 sides, or no solid escape route.
 
 // Walk into the nearest portal of `blockName` and wait for the dimension change.
 export async function usePortal(bot, mem, blockName = 'nether_portal') {
@@ -183,10 +189,14 @@ export async function usePortal(bot, mem, blockName = 'nether_portal') {
     const to = dimOf(bot);
     if (to !== from) {
         mem.data.portals = mem.data.portals || {};
-        if (landingHot(bot)) {
-            // fix244 landing guard: try to flee back through this portal, then forget the pair either
-            // way — a portal that lands you in lava must not stay "known" (live 4-5 Dec: the bot
-            // re-entered the SAME lava-lake portal ~45x).
+        // fix247: one stand-area scan at the arrival cell (was the 3-cell landingHot probe).
+        const badSpot = scanStandArea(bot, bot.entity.position);
+        if (badSpot) {
+            // fix244 landing guard, widened: try to flee back through this portal, then forget the
+            // pair either way — a portal that lands you in lava must not stay "known" (live 4-5
+            // Dec: the bot re-entered the SAME lava-lake portal ~45x).
+            const landPos = bot.entity.position;
+            const landCol = to === 'the_nether' ? portalColumnLanding(landPos) : null;
             const m2 = await scanNearby(bot, { r: 24, dy: 12 });
             const back = m2.has(blockName) ? m2.get(blockName).pos : null;
             if (back) {
@@ -196,7 +206,18 @@ export async function usePortal(bot, mem, blockName = 'nether_portal') {
             delete mem.data.portals[from]; delete mem.data.portals[to];
             delete mem.data.portalSite; setPortalSite(null);
             if (mem.forgetBlockNear) { mem.forgetBlockNear(blockName, target, 6); if (back) mem.forgetBlockNear(blockName, back, 6); }
-            return { detail: `landing in ${to} is lava/fire — portal pair forgotten, ${dimOf(bot) === from ? `fled back to ${from}` : `refusing to stay in ${to}`}` };
+            if (landCol) {
+                // Remember WHERE the landing failed: buildNetherPortal refuses any new site whose
+                // nether landing column lies within BAD_LANDING_R of this column, forcing the
+                // rebuild far enough away to generate a DIFFERENT nether landing (Mo, 7 Dec).
+                mem.data.badLandings = mem.data.badLandings || [];
+                if (!mem.data.badLandings.some(b => b.dim === to && Math.hypot(b.x - landCol.x, b.z - landCol.z) < 8)) {
+                    mem.data.badLandings.push({ x: landCol.x, z: landCol.z, dim: to });
+                    if (mem.data.badLandings.length > 12) mem.data.badLandings.splice(0, mem.data.badLandings.length - 12);
+                }
+            }
+            mem.save && mem.save();
+            return { detail: `landing in ${to} refused by stand-area scan (${badSpot}) — portal pair forgotten, ${dimOf(bot) === from ? `fled back to ${from}` : `refusing to stay in ${to}`}` };
         }
         mem.data.portals[from] = { x: Math.floor(target.x), y: Math.floor(target.y), z: Math.floor(target.z) };   // the way back
         mem.data.portals[to] = { x: Math.floor(bot.entity.position.x), y: Math.floor(bot.entity.position.y), z: Math.floor(bot.entity.position.z) };

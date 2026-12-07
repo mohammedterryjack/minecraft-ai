@@ -35,6 +35,55 @@ export function withHotAvoidance(m, bot) {
     return m;
 }
 
+// fix247 (Mo decision, 6/7 Dec): scan a stand area BEFORE committing to it (nether portal landing,
+// hunt spot, stand spot for a fight). Refuses lava shelves: a stand area ringed by lava, or with
+// a lava sea below/beside, or without a solid escape route. Generic terrain rule — no mob names,
+// no Y bands; water counts as no-escape-floor because the drowning hotspots were water pockets.
+// Returns false (safe) or a one-line reason (unsafe). Hot set = HOT_AVOID_BLOCKS (fix245).
+export function scanStandArea(bot, p) {
+    if (!p || !bot || !bot.blockAt) return false;
+    const at = (x, y, z) => { try { const b = bot.blockAt({ x: Math.floor(x), y: Math.floor(y), z: Math.floor(z) }); return b ? b.name : 'air'; } catch (e) { return 'air'; } };
+    const hot = (n) => HOT_AVOID_BLOCKS.includes(n);
+    const LIQUID = new Set([...HOT_AVOID_BLOCKS, 'water']);
+    const y = Math.floor(p.y);
+    // (a) stand on or inside a hot cell (lava shelf / fire pocket)
+    if (hot(at(p.x, y - 1, p.z)) || hot(at(p.x, y, p.z)) || hot(at(p.x, y + 1, p.z)))
+        return 'the bot would stand on or inside lava/fire';
+    // (b) ringed or beside a lava sea: >=2 of the surrounding columns (r=3, Chebyshev) hold lava/fire
+    let ring = 0;
+    for (let dx = -3; dx <= 3 && ring < 2; dx++) for (let dz = -3; dz <= 3 && ring < 2; dz++) {
+        if (Math.abs(dx) < 2 && Math.abs(dz) < 2) continue;
+        for (const yy of [y - 1, y, y + 1]) if (hot(at(p.x + dx, yy, p.z + dz))) { ring++; break; }
+    }
+    if (ring >= 2) return 'lava/fire on at least 2 sides — a shelf over a lava sea';
+    // (c) no solid escape: no column within r=5 whose floor is solid, non-hot, non-water, with 2
+    // dry stand-clear cells above it. Water-only pockets and lava lakes fail this (drown/burn traps).
+    for (let dx = -5; dx <= 5; dx++) for (let dz = -5; dz <= 5; dz++) {
+        if (dx * dx + dz * dz < 4) continue;
+        for (let yy = y - 1; yy <= y + 2; yy++) {
+            const f = at(p.x + dx, yy - 1, p.z + dz), a = at(p.x + dx, yy, p.z + dz), b = at(p.x + dx, yy + 1, p.z + dz);
+            if (!LIQUID.has(f) && f !== 'air' && !LIQUID.has(a) && !LIQUID.has(b)) return false;
+        }
+    }
+    return 'no solid ground to stand and no escape route within 5 blocks (sealed lava/water pocket)';
+}
+
+// fix247: where the nether exit of an overworld portal site would generate (x/8, z/8 search
+// column, https://minecraft.wiki/w/Portal#Mechanics). A portal site whose nether landing is
+// within BAD_LANDING_R of a landing the bot already failed to survive is refused — "rebuild
+// the portal somewhere else, far enough away to land elsewhere in the Nether".
+export const BAD_LANDING_R = 48;
+export function portalColumnLanding(owPos) {
+    // column centre ≈ x/8, z/8 (wiki search columns are 9 wide around x/8; the ±4.5 spread
+    // stays inside BAD_LANDING_R=48), floored toward -Infinity so negatives mirror cleanly.
+    return { x: Math.floor(owPos.x / 8), z: Math.floor(owPos.z / 8) };
+}
+export function landingBadNear(badList, owPos) {
+    if (!Array.isArray(badList) || !badList.length || !owPos) return false;
+    const c = portalColumnLanding(owPos);
+    return badList.some(b => b.dim === 'the_nether' && Math.hypot(c.x - b.x, c.z - b.z) <= BAD_LANDING_R);
+}
+
 // A chunk is 16 blocks on a side (prismarine-chunk; https://minecraft.wiki/w/Chunk).
 const { CHUNK_WIDTH, BLOCK_SECTION_VOLUME, SECTION_WIDTH, SECTION_HEIGHT } = require('prismarine-chunk/src/pc/common/constants.js');
 
