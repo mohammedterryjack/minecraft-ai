@@ -482,6 +482,19 @@ async function approachForMelee(bot, entity) {
      * @returns {Promise<boolean>} true if the bot ended within PVP_ATTACK_RANGE of the entity.
      **/
     if (bot.entity.position.distanceTo(entity.position) <= PVP_ATTACK_RANGE) return true;
+    // fix247 (Mo decision, 6 Dec): refuse an unwinnable stand BEFORE walking into it. The stand
+    // area around the target gets world.scanStandArea — a mob ringed by lava/fire or with no
+    // solid escape ground is a fight the bot cannot win or survive (live Dec 4-6: blaze/magma
+    // deaths on lava ledges, y74-96; escapeLava's bounded blind sprint cannot cross a lava sea).
+    // Aquatic mobs live in water columns — the scan is a LAND-stand rule (their water leg keeps
+    // its own logic below; this is not a mob-type special case: land rule, land targets only).
+    if (!AQUATIC_MOBS.includes(entity.name)) {
+        const unsafeSpot = world.scanStandArea(bot, entity.position);
+        if (unsafeSpot) {
+            log(bot, `FAILED: refusing to fight ${entity.name} — stand area refused (${unsafeSpot}). Do not fight there; hunt from safe ground or leave it.`);
+            return false;
+        }
+    }
     await goToPosition(bot, entity.position.x, entity.position.y, entity.position.z, PVP_ATTACK_RANGE);
     if (bot.entity.position.distanceTo(entity.position) <= PVP_ATTACK_RANGE) return true;
     if (!AQUATIC_MOBS.includes(entity.name)) return false;

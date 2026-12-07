@@ -85,11 +85,11 @@ describe('fix244-2 hot avoidance', () => {
 
 describe('fix244-2 landing guard', () => {
     it('refuses a lava landing, flees back, and forgets the portal pair', async () => {
-        // lava lake at (0..1, 39..40, 4..6): bot lands INSIDE it (feet cell lava).
+        // lava lake at (x -5..1, y 39..40, z -1..6): bot lands INSIDE it (feet cell lava).
         const getStateId = (p) => {
             const k = `${p.x},${p.y},${p.z}`;
             if (['0,40,2', '1,40,2', '2,40,2', '0,41,2', '1,41,2', '2,41,2'].includes(k)) return registry.blocksByName['nether_portal'].minStateId;
-            if (p.z >= 4 && p.z <= 6 && p.x <= 1 && p.y <= 40 && p.y >= 39) return registry.blocksByName['lava'].minStateId;
+            if (p.y >= 39 && p.y <= 40 && p.x >= -5 && p.x <= 1 && p.z >= -1 && p.z <= 6) return registry.blocksByName['lava'].minStateId;
             return registry.blocksByName['air'].minStateId;
         };
         const bot = fakeBot(getStateId, new Vec3(0, 40, 0));
@@ -102,7 +102,7 @@ describe('fix244-2 landing guard', () => {
         };
         const mem = { data: {}, knownBlock: () => null, rememberBlock: () => {}, forgetBlockNear: () => {} };
         const r = await usePortal(bot, mem);
-        assert.match(r.detail, /landing in the_nether is lava\/fire/);
+        assert.match(r.detail, /landing in the_nether refused by stand-area scan/);
         assert.match(r.detail, /fled back to overworld/);
         assert.strictEqual(bot.game.dimension, 'minecraft:overworld', 'must flee back');
         assert.deepStrictEqual(mem.data.portals, {}, 'both portal entries forgotten — no re-entry, rebuild elsewhere');
