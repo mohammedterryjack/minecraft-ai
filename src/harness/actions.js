@@ -4,7 +4,7 @@ import * as skills from '../agent/library/skills.js';
 import * as world from '../agent/library/world.js';
 import pf from 'mineflayer-pathfinder';
 
-export const TIMEOUT_MIN = { collect: 4, craft: 1.5, smelt: 4, find: 4, kill: 2.5, eat: 0.5, shelter: 9, retreat: 1, tossJunk: 1.5, relocate: 5, leaveDim: 0.5, surface: 0.75, recover: 2, cast: 2, equip: 0.5, fill: 2, pour: 2 };
+export const TIMEOUT_MIN = { collect: 4, craft: 1.5, smelt: 4, find: 4, hunt: 10, kill: 2.5, eat: 0.5, shelter: 9, retreat: 1, tossJunk: 1.5, relocate: 5, leaveDim: 0.5, surface: 0.75, recover: 2, cast: 2, equip: 0.5, fill: 2, pour: 2 };
 
 // Ores live underground: a "find" for them digs down toward their band instead of walking the surface.
 const ORE_Y = { coal_ore: 40, iron_ore: 16, deepslate_iron_ore: 0, copper_ore: 40, gold_ore: -10, deepslate_gold_ore: -16, redstone_ore: -40, deepslate_redstone_ore: -50, diamond_ore: -54, deepslate_diamond_ore: -54, lapis_ore: 0, deepslate_lapis_ore: -20, deepslate_coal_ore: 0 };
@@ -36,7 +36,7 @@ async function exploreHop(bot, mem, hop = 40) {
 }
 
 import { scanNearby } from './perception.js';
-import { tierRank } from './gamedata.js';
+import { tierRank, habitatBlocks } from './gamedata.js';
 import { familyOf, isJunk } from './harness.js';
 import { portalSiteCells } from './specials.js';
 
@@ -83,6 +83,70 @@ export async function actFind(bot, step, mem) {
         if (bot.interrupt_code) break;
     }
     return { detail: (await seenAsync()) ? 'found' : 'not found after exploring' };
+}
+
+// fix248: hunt = go WHERE the mob spawns, then look. A mob with no ambient spawn egg (blaze lives only in
+// nether_fortress blaze-spawner rooms, https://minecraft.wiki/w/Blaze#Spawning) cannot be found by wandering:
+// live 7 Dec — ~190 `find blaze` attempts over ~74 h, 0 succeeded, and kill blaze never ran because self_defense
+// kept pre-empting the explore step (notes/fix248-hunt.md). Hunt chases the habitat's marker blocks (same
+// "probe the world, then approach" rule as ores; nether bricks are fortress-unique) or follows a persistent
+// straight bearing, bouncing +-45 deg around impassable ground. The trail (bearing + aim point + last marker cell)
+// persists in mem.data.hunt, so an attempt pre-empted mid-way or timed out CONTINUES the same line on its next
+// attempt instead of restarting exploration from zero.
+const HUNT_MS = 9 * 60 * 1000;   // action budget is TIMEOUT_MIN.hunt = 10 min; stop with 1 min spare to re-decide
+function huntAimFrom(H, x, z, dist) {   // next point on the current hunt bearing (a line, not a random fan)
+    H.ax = Math.round(x + Math.cos(H.bearing) * dist);
+    H.az = Math.round(z + Math.sin(H.bearing) * dist);
+}
+function probeHabitat(bot, markerNames) {
+    if (!bot.findBlocks || !bot.registry) return null;
+    const ids = markerNames.map(n => bot.registry.blocksByName[n]).filter(Boolean).map(b => b.id);
+    if (!ids.length) return null;
+    const c = bot.findBlocks({ matching: ids, maxDistance: 64, count: 1 });
+    return c && c.length ? c[0] : null;
+}
+export async function actHunt(bot, step, mem) {
+    const mob = step.entity;
+    const seen = () => nearestEntity(bot, mob, 32);   // same radius as find-verify and attackNearest
+    const distXZ = (p, q) => Math.hypot(p.x - q.x, p.z - q.z);
+    const dist3 = (p, q) => Math.hypot(p.x - q.x, p.y - q.y, p.z - q.z);
+    const e0 = seen();
+    if (e0) return { detail: `spotted ${mob} ${Math.round(bot.entity.position.distanceTo(e0.position))} blocks away` };
+    const dim = String(bot.game && bot.game.dimension || 'overworld').replace('minecraft:', '');
+    const markers = habitatBlocks(mob);
+    let H = mem.data.hunt;
+    if (!H || H.mob !== mob || H.dim !== dim) {   // new hunt: start a straight trail from where we stand (portal landing)
+        H = mem.data.hunt = { mob, dim, bearing: Math.random() * Math.PI * 2, ax: 0, az: 0, marker: null };
+        huntAimFrom(H, bot.entity.position.x, bot.entity.position.z, 120);
+    }
+    const end = Date.now() + HUNT_MS;
+    let blockedHops = 0;
+    while (Date.now() < end && !bot.interrupt_code) {
+        const probe = probeHabitat(bot, markers);   // nearest marker block within 64 (loaded chunks only)
+        if (probe) H.marker = { x: Math.floor(probe.x), y: Math.floor(probe.y), z: Math.floor(probe.z) };
+        const p = bot.entity.position;
+        let goal;
+        if (blockedHops >= 4) break;   // untraversable ground here: give up (the park then re-enters elsewhere)
+        if (H.marker && dist3(p, H.marker) > 10) {
+            goal = new pf.goals.GoalNear(H.marker.x, H.marker.y, H.marker.z, 8);   // cross the fortress: bridges + rooms
+        } else if (distXZ(p, { x: H.ax, z: H.az }) > 12) {
+            goal = new pf.goals.GoalNearXZ(H.ax, H.az, 6);                          // keep walking the persistent line
+        } else {
+            H.bearing += 0.1257;                                                     // line reached its end: continue ~7 deg right
+            huntAimFrom(H, p.x, p.z, 120);
+            goal = new pf.goals.GoalNearXZ(H.ax, H.az, 6);
+        }
+        const ok = (await skills.goToGoal(bot, goal)) === true;
+        if (ok) blockedHops = 0;
+        else {
+            blockedHops++;
+            H.bearing += blockedHops % 2 ? 0.7854 : -0.7854;   // bounce +-45 deg off blocked ground
+            huntAimFrom(H, bot.entity.position.x, bot.entity.position.z, 120);
+        }
+        const e = seen();
+        if (e) return { detail: `spotted ${mob} ${Math.round(bot.entity.position.distanceTo(e.position))} blocks away` };
+    }
+    return { detail: `no ${mob} found within the hunt budget (${blockedHops >= 4 ? 'blocked ground' : 'habitat or straight line explored'})` };
 }
 
 // Never mine a portal's frame (live 00:32: the obsidian "found" at -43,77,10 was the frame of the portal the bot had

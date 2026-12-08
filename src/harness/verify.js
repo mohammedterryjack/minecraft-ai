@@ -30,6 +30,10 @@ export function verify(step, before, after, run) {
             gained = gain(step.item); ok = gained > 0; break;
         case 'find':
             ok = !!after.sees(step.kind, step.target); gained = ok ? 1 : 0; break;
+        case 'hunt':
+            // fix248: TRUE only while the FRESH scan still sees the mob (hunt ends on "spotted"; the chain then
+            // re-plans and kill <mob> runs). An empty hunt gives up FALSE NO_TARGET, never PATH_FAIL.
+            ok = !!after.sees('entity', step.entity); break;
         case 'eat':
             ok = after.food > before.food || gain(step.item) < 0; break;
         case 'tossJunk':

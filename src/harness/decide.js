@@ -23,6 +23,7 @@ export const SYSTEM_PROMPT = [
 export function stepEffect(step) {
     switch (step.action) {
         case 'find': return `explore until a ${step.target} is in sight`;
+        case 'hunt': return `hunt toward where a ${step.entity} spawns (structure or straight line) until one is in sight`;
         case 'collect': return `mine ${step.block} for +${step.count} ${step.item}`;
         case 'craft': return `craft +${step.count} ${step.item}`;
         case 'smelt': return `smelt ${step.input || ''} into +${step.count} ${step.item}`;

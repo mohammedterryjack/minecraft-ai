@@ -77,6 +77,7 @@ export class Harness {
         this.parked = new Map();   // goalKey -> until
         this.bans = new Map();     // "kind:target" -> until
         this.consecutive = new Map(); // stepKey -> consecutive FALSE count
+        this.interrupts = new Map();  // fix248: stepKey -> consecutive mode-interrupt UNKNOWNs (hostile-dense area, not a dead end)
         this.goalFails = new Map();
         this.startedAt = Date.now();
         this.trace = [];           // verified steps toward the current goal (for macros)
@@ -424,7 +425,7 @@ export class Harness {
         const t0 = Date.now();
         let detail = '';
         const run = await this.agent.actions.runAction(`harness:${label}`, async () => {
-            const r = await interruptible(bot, () => fn(bot, step, ['find', 'relocate', 'fill', 'pour'].includes(step.action) ? this.mem : this.gd));
+            const r = await interruptible(bot, () => fn(bot, step, ['find', 'hunt', 'relocate', 'fill', 'pour'].includes(step.action) ? this.mem : this.gd));
             detail = r && r.detail || '';
         }, { timeout: TIMEOUT_MIN[step.action] || 2 });
         const secs = (Date.now() - t0) / 1000;
@@ -433,7 +434,10 @@ export class Harness {
         const v = verify(step, state, after, { died: this.died, interrupted: run.interrupted, timedout: run.timedout, output: `${detail}\n${run.message || ''}` });
         const target = stepTarget(step);
         const learnable = !['shelter', 'retreat', 'relocate', 'equip'].includes(step.action);
-        if (learnable) this.mem.record(step.action, target, v.verdict, secs);
+        // fix248: mode-interrupt UNKNOWNs are not evidence an action cannot work (hostile-dense ground re-arms the
+        // reflexes every few seconds) — feeding them into the stats drove find/kill-blaze p to 0.05 and filled the
+        // LLM state with "Fighting magma_cube/creaking mannequin…" noise. Only verified FALSE (and TRUE) is learned.
+        if (learnable && v.failure !== 'INTERRUPTED') this.mem.record(step.action, target, v.verdict, secs);
         const out = String(run.message || '').replace(/\s+/g, ' ').slice(-240);
         this._pushRecent({ label, verdict: v.verdict, failure: v.failure, secs: Math.round(secs), by: this.lastBy, detail: String(detail || '').slice(0, 90), pos: state.pos ? state.pos.clone() : null });
         console.log(`[harness] VERIFY ${label}: ${v.verdict}${v.failure ? ' ' + v.failure : ''}${run.interrupted && run.interruptedBy ? ' by ' + String(run.interruptedBy.by || run.interruptedBy.kind || run.interruptedBy) : ''} gained ${v.gained} in ${secs.toFixed(1)}s; p=${this.mem.successRate(step.action, target).toFixed(2)}; ${detail}`);
@@ -452,13 +456,32 @@ export class Harness {
         if (v.failure === 'INVENTORY_FULL') this.forceToss = true;
         if (v.verdict === 'TRUE') {
             this.consecutive.delete(sk);
+            this.interrupts.delete(sk);
             this.goalFails.delete(goal.key);
             this.trace.push(step);
         } else {
             // FALSE and UNKNOWN both count toward breaking a retry loop; only FALSE is learned (stats above).
+            this.mem.logEvent('failures', { goal: goal.key, action: step.action, target, verdict: v.verdict, failure: v.failure, by: run.interruptedBy ? String(run.interruptedBy.by || run.interruptedBy.kind || run.interruptedBy) : null, pos: fmtPos(state.pos), detail, out });
+            if (v.failure === 'INTERRUPTED') {
+                // fix248: an UNKNOWN cut off by a survival mode is NOT a verified dead end. Hostile-dense ground
+                // (nether fortress/basalt: ghasts, magma cubes) re-arms self_defense constantly, so counting these
+                // froze the goal chain after 2-3 interrupts (live 7 Dec: find/hunt blaze ~145/190 attempts
+                // INTERRUPTED, 0 blaze rods in ~74 h; the p-stat and the LLM state were polluted too). A step
+                // interrupted 4x in a row IS hostile-dense ground: park the goal 15 min so the bot moves on.
+                const k = (this.interrupts.get(sk) || 0) + 1;
+                this.consecutive.delete(sk);
+                if (k >= 4) {
+                    this.interrupts.delete(sk);
+                    this.parked.set(goal.key, Date.now() + PARK_MS);
+                    console.log(`[harness] ${label} interrupted ${k}x by modes; goal ${goal.key} parked 15 min (hostile-dense ground — leave the area)`);
+                } else this.interrupts.set(sk, k);
+                this._status(goal, plan, label, `${v.verdict} ${v.failure}`, detail);
+                this.mem.save();
+                return;
+            }
             const n = (this.consecutive.get(sk) || 0) + 1;
             this.consecutive.set(sk, n);
-            this.mem.logEvent('failures', { goal: goal.key, action: step.action, target, verdict: v.verdict, failure: v.failure, by: run.interruptedBy ? String(run.interruptedBy.by || run.interruptedBy.kind || run.interruptedBy) : null, pos: fmtPos(state.pos), detail, out });
+            this.interrupts.delete(sk);
             if (step.action === 'collect' && v.failure === 'NO_TARGET') this.mem.forgetBlockNear(step.block, state.pos, 48);
             if (step.action === 'recover' && v.verdict === 'FALSE' && step.pos) this.mem.markRecoverFail(step.pos, state.dim);   // fix246 R2
             if (n >= (v.verdict === 'UNKNOWN' ? 3 : 2)) {
@@ -606,6 +629,7 @@ export function stepLabel(step) {
         case 'smelt': return `smelt ${step.count} ${step.item}`;
         case 'kill': return `kill ${step.entity} for ${step.item}`;
         case 'find': return `find ${step.target}`;
+        case 'hunt': return `hunt ${step.entity} (search where ${step.entity} spawns, then close in)`;
         case 'eat': return `eat ${step.item}`;
         case 'tossJunk': return step.items && step.items.length > 1 ? `toss ${step.items.map(i => `${i.count} ${i.item}`).join(', ')}` : `toss ${step.count} ${step.item}`;
         case 'equip': return `equip ${step.item}`;
