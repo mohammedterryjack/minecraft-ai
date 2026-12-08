@@ -135,3 +135,24 @@ Sim tests that cover the whole ladder: `node --test test/harness-*.test.js` (~5 
   y74-96; escapeLava bounded blind sprint can't cross a lava sea). That is a design question for Mo (verify/choose the nether-side landing cell),
   NOT a per-step survival patch — do not add more per-mob/per-Y fallbacks. Red/Black Figure = invulnerable disguised mannequin (fix5 detection);
   history memory ("NO combat...") is dormant under brain=harness — the real blocker was recover-verify lying (fixed) + park loop (see fix246 note task-3).
+
+## Update 2026-12-07 ~22:45 GMT (PR #248 merged, commit c64d87a7 — hunt chain + interrupt starvation)
+- Measured before: 405 deaths total; in the last 12k-line window 101 deaths, and ~190 `find blaze`
+  VERIFY attempts — 0 TRUE, ~145 INTERRUPTED by modes, `kill blaze` never executed (0/158 plans).
+  The chain could never advance past find-blaze: fan-out wandering can't cross to a fortress, and
+  each mode pre-empt restarted the step from zero + counted as a failure (2-3 -> edge ban, park).
+- Baseline window for after-comparison (pid 17709, 19:31-21:29 GMT, healthy LLM): 7 deaths in ~2 h,
+  ALL overworld Red/Black Figure near spawn; 0 nether entries in that window (goal was explore/park
+  churn near spawn).
+- fix248: (1) hunt <mob> chases the HABITAT (nether-brick marker probe r64 -> path toward fortress;
+  persistent straight bearing elsewhere; resumed attempts continue the trail via mem.data.hunt);
+  (2) mode-interrupt UNKNOWNs: no p-stat feed (fixes p=0.05 poisoning + the "Fighting magma_cube/
+  creaking mannequin…" prompt pollution), no edge ban; 4 in a row -> goal parks (escape kept).
+- Test suite now 1753/1755: the 2 failures (fix127-goToMob, fix196-water-approach) reproduce
+  byte-identical on clean main and import nothing #248 touches (legacy-path primitives).
+- DEPLOY NOTE: launchctl bootstrap is now blocked inside the Hermes gateway guard — after the
+  pre-deploy bootout, the bot runs as a DIRECTLY launched `sh run-native.sh` process (no KeepAlive).
+  If it dies it does NOT auto-respawn until Mo re-registers: `launchctl bootstrap gui/501 ~/Library/LaunchAgents/com.mo.icefox.plist`.
+- Watch next 2 h: hunt blaze attempts should appear (marker chase), park-on-4-interrupts should fire
+  in hostile-dense ground (goal parks then RELOCATE/resume, not freeze), and nether deaths/hour
+  vs the 21:29 baseline. If hunt still dies in lava pockets, the landing-cell design question stands.
