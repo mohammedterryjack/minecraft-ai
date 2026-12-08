@@ -58,6 +58,10 @@ export function buildOptions(h, state, hint, { stepLabel, stepTarget }) {
     const mem = h.mem;
     const add = (o) => {
         if (!o || seen.has(o.label) || out.length >= MAX_OPTIONS) return;
+        // fix252 STALL window: while a STALL block is active, the stalled label is HIDDEN from the option list
+        // (the 7-8 Dec loop was the model re-picking `relocate 120 blocks (explore)` every step; with the label
+        // hidden it must re-aim, and in planner mode the hint path skips parked goals instead of idling on them).
+        if (h.stallBlock && h.stallBlock.label === o.label && h.stallBlock.until > Date.now()) return;
         seen.add(o.label);
         out.push({ ...o, id: out.length + 1 });
     };
