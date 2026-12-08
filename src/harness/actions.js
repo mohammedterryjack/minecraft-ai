@@ -509,4 +509,8 @@ export async function pickupUseful(bot, want = null) {
     return got;
 }
 
-export const ACTIONS = { find: actFind, collect: actCollect, craft: actCraft, smelt: actSmelt, kill: actKill, eat: actEat, shelter: actShelter, retreat: actRetreat, tossJunk: actTossJunk, relocate: actRelocate, equip: actEquip, fill: actFill, pour: actPour, leaveDim: actLeaveDim, surface: actSurface, recover: actRecover, cast: actCast };
+// fix253: `hunt` shipped in #248 (planner chain, decide options, TIMEOUT_MIN, actHunt itself) but was NEVER in this
+// map — every hunt step (538x over ~3 h, 0 executed) threw '[harness] no action hunt' and the bot idled at 0 progress.
+// Any action label the planner/decide can emit must exist here (guarded by test/fix253-action-registry.test.js):
+// TIMEOUT_MIN keys = emittable labels, ACTIONS keys = dispatchable handlers; the first must be a subset of the second.
+export const ACTIONS = { find: actFind, collect: actCollect, craft: actCraft, smelt: actSmelt, kill: actKill, eat: actEat, shelter: actShelter, retreat: actRetreat, tossJunk: actTossJunk, relocate: actRelocate, equip: actEquip, fill: actFill, pour: actPour, leaveDim: actLeaveDim, surface: actSurface, recover: actRecover, cast: actCast, hunt: actHunt };

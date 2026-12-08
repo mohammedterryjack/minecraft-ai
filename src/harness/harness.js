@@ -31,6 +31,15 @@ export function travelSpecial(from, to) {
 
 const MIN_STEP_MS = 1500;
 
+// fix252 (idea-1/idea-2, adapted from gta6-xbox-mcp's stall checks + epoch guard): a rolling window of
+// verified steps used to break CROSS-STEP loops (see the STALL block in step()). Per-step guards
+// already existed (edge bans after 2-3 FALSEs, find-repeat, interrupt-park); those never fire on chains of
+// TRUE-but-pointless steps, which is how the live bot burned hours repeating `relocate 120 blocks
+// (explore)` (Dec 7-8 log: same label over and over, ~30-50 blocks moved each time, goal never advancing).
+// STALL_WINDOW = window length (steps); STALL_REPEAT = identical labels inside it that prove a spin loop;
+// STALE_JUMP = a position change larger than this DURING deciding means the world moved (teleport/knockback).
+const STALL_WINDOW = 6, STALL_REPEAT = 4, STALE_JUMP = 64;
+
 const SPECIALS = {
     build_nether_portal: { fn: buildNetherPortal, min: 6 },
     enter_nether: { fn: (bot, mem) => usePortal(bot, mem, 'nether_portal'), min: 3 },
@@ -79,6 +88,7 @@ export class Harness {
         this.consecutive = new Map(); // stepKey -> consecutive FALSE count
         this.interrupts = new Map();  // fix248: stepKey -> consecutive mode-interrupt UNKNOWNs (hostile-dense area, not a dead end)
         this.goalFails = new Map();
+        this.progressWindow = [];  // fix252: rolling window of verified steps {goal, label, moved, gained} (STALL check in step())
         this.startedAt = Date.now();
         this.trace = [];           // verified steps toward the current goal (for macros)
         this.recent = [];          // last results shown to the LLM: { label, verdict, failure, secs, by }
@@ -180,6 +190,20 @@ export class Harness {
     }
 
     // ---- perception -------------------------------------------------------------------------------------------
+    // fix252 (idea-2 'epoch guard', adapted): returns a reason string when the world moved while an action was being
+    // decided. `state` is the snapshot taken BEFORE deciding; compared against the live bot right before executing.
+    // Cheap by design: reads live fields only (no scan), so it adds no LLM or perception load.
+    _staleContext(bot, state) {
+        if (!bot.entity) return 'bot is dead';
+        if (this.died) return 'bot died while deciding';
+        const dim = String(bot.game && bot.game.dimension || 'overworld').replace('minecraft:', '');
+        if (state.dim && dim !== state.dim) return `dimension ${state.dim} -> ${dim}`;
+        if (state.pos && bot.entity.position && bot.entity.position.distanceTo(state.pos) > STALE_JUMP) {
+            return `position jumped more than ${STALE_JUMP} blocks while deciding`;
+        }
+        return null;
+    }
+
     async snapshot() {
         const bot = this.agent.bot;
         const mem = this.mem;
@@ -347,6 +371,9 @@ export class Harness {
     // ---- one step ------------------------------------------------------------------------------------------------
     async step() {
         const bot = this.agent.bot;
+        // fix252: the per-step death flag must start clean or _staleContext would drop every action after
+        // one death (VERIFY still sees a death DURING the run because this is reset before, not after, decide).
+        this.died = false;
         const state = await this.snapshot();
         let goal = null, step = null, why = '';
         const surv = this.survivalStep(state);
@@ -415,6 +442,11 @@ export class Harness {
         // the step now would interrupt it (live 03:18: "harness:fill bucket trying to interrupt mode:self_preservation"
         // while drowning, then death). Reflexes win: skip this step and decide again when idle.
         if (this.agent.isIdle && !this.agent.isIdle()) { console.log(`[harness] a mode took over while deciding; skipping ${goal.special ? 'special ' + goal.special : stepLabel(step)}`); return; }
+        // fix252 (idea-2 'epoch guard', adapted): a decided action is STALE if the world it was decided against
+        // changed while the LLM was thinking (died, respawned, changed dimension, or teleported far — knockback
+        // into water/lava counts). Re-check before executing; drop the action and re-decide on the next tick.
+        const stale = this._staleContext(bot, state);
+        if (stale) { console.log(`[harness] context changed while deciding (${stale}); dropping ${goal.special ? 'special ' + goal.special : stepLabel(step)}, replanning`); return; }
         if (goal.special) { await this._runSpecial(goal, state, why); return; }
         const label = stepLabel(step);
         console.log(`[harness] goal ${goal.key} (${why}); plan ${plan.length ? plan.map(stepLabel).join(' > ') : label}; doing ${label}`);
@@ -442,6 +474,33 @@ export class Harness {
         this._pushRecent({ label, verdict: v.verdict, failure: v.failure, secs: Math.round(secs), by: this.lastBy, detail: String(detail || '').slice(0, 90), pos: state.pos ? state.pos.clone() : null });
         console.log(`[harness] VERIFY ${label}: ${v.verdict}${v.failure ? ' ' + v.failure : ''}${run.interrupted && run.interruptedBy ? ' by ' + String(run.interruptedBy.by || run.interruptedBy.kind || run.interruptedBy) : ''} gained ${v.gained} in ${secs.toFixed(1)}s; p=${this.mem.successRate(step.action, target).toFixed(2)}; ${detail}`);
         this.mem.logEvent('actions', { goal: goal.key, action: step.action, target, verdict: v.verdict, failure: v.failure, gained: v.gained, secs: Math.round(secs), pos: fmtPos(state.pos), detail, out });
+        // fix252 (idea-1 'stall check'): CROSS-STEP loop breaker for TRUE-but-pointless step chains. Per-step
+        // breakers (edge ban after 2-3 FALSEs, find-repeat) only fire on FAILING chains; the live 7-8 Dec chain was
+        // all-TRUE `relocate 120 blocks (explore)` hops (goal 'explore' repeating, ~30-50 blocks moved per hop, the
+        // goal never advancing) and nothing counted those. Rule (tested by test/fix252-stall-window.test.js): if the
+        // SAME step label ran >= STALL_REPEAT times inside the last STALL_WINDOW steps and the action feeds no stats
+        // (relocate/equip have no other loop breaker), the goal is STALLED: park it 15 min, block re-offering that
+        // label, and record WHY (the note reaches the next LLM prompt through the NOTES section in buildPrompt).
+        {
+            this.progressWindow.push(label);
+            if (this.progressWindow.length > STALL_WINDOW) this.progressWindow.shift();
+            if (this.progressWindow.length >= STALL_REPEAT) {
+                const w = this.progressWindow;
+                const repeats = w.filter(l => l === label).length;
+                // Only progress-chase chains park here — parking a survival reflex (retreat/shelter) would take
+                // protection away from the bot; failing chains already end via the ban/goalFails breakers above.
+                if (['relocate', 'equip'].includes(step.action) && repeats >= STALL_REPEAT) {
+                    this.parked.set(goal.key, Date.now() + PARK_MS);
+                    this.progressWindow.length = 0;
+                    // the real escape lever: buildOptions hides this label while the stall block is active
+                    const whyStall = `repeated ${label} ${repeats}x in ${w.length} steps (no progress toward any goal)`;
+                    this.stallBlock = { label, reason: whyStall, until: Date.now() + PARK_MS };
+                    this.mem.addNote(`${goal.key}: STALL — ${whyStall}; goal parked 15 min`);
+                    console.log(`[harness] STALL ${goal.key}: ${whyStall}; goal parked 15 min`);
+                    this.mem.logEvent('failures', { goal: goal.key, action: step.action, target, verdict: 'STALL', failure: 'NO_PROGRESS', pos: fmtPos(state.pos), detail: whyStall });
+                }
+            }
+        }
         const sk = `${goal.key}|${label}`;
         if (v.verdict === 'TRUE' && step.action === 'find') {
             // A find that keeps succeeding while the plan never advances is a loop: ban that find after 3 in a row.
