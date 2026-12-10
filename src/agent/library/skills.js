@@ -999,6 +999,7 @@ export async function collectBlock(bot, blockType, num=1, exclude=null) {
             log(bot, `PREREQUISITE FAILED: no free slot for ${dropName}.`);
             return false;
         }
+        const attemptStart = bot.entity.position.clone();   // fix254
         try {
             let success = false;
             if (isLiquid) {
@@ -1032,6 +1033,17 @@ export async function collectBlock(bot, blockType, num=1, exclude=null) {
             }
             else {
                 log(bot, `Failed to collect ${blockType}: ${err}.`);
+                // fix254: same dead-end proof as fix121's goToGoal rule, applied to this collect loop. The bot has not
+                // moved 1 block since the attempt began (fix139's honest-moveAway yardstick) and the attempt's path
+                // search exhausted the reachable set (goto rejects on noPath; astar.js proves EVERY reachable node
+                // was explored). Every remaining candidate needs a walk from this same cell, and the exhausted search
+                // proved that walk dead — so retrying here burns the rest of the step's timeout re-running one
+                // identical, provably-doomed search (live 9-10 Dec: `collect 8 raw_iron` x160 + 15 deepslate + 11 oak,
+                // each cut by mode:unstuck at ~92 s, goal parked 15 min, unparked, re-run — days, 0 blaze rods).
+                if (bot.entity.position.distanceTo(attemptStart) < 1.0) {
+                    log(bot, `FAILED: ${blockType} is unreachable from this cell — the path search from here exhausted every reachable node and the bot cannot move 1 block away. Retrying other blocks from this cell repeats the identical dead search; get out first (dig out) or abandon this target.`);
+                    return collected > 0;
+                }
                 continue;
             }
         }
