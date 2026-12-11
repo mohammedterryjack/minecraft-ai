@@ -528,11 +528,17 @@ async function approachForMelee(bot, entity) {
     // snapshot column is stale by arrival; re-swim at the live position until in range, the
     // swim itself reports blocked, or the chase window closes (bounded like the 30-game-second
     // kill window that follows this call).
+    // fix255 (live 11 Dec): the window must be CHECKED in the loop too. On land swimTowards
+    // returns {reached:true} at once, so with the fish >3.5 blocks away this spun as an
+    // endless chain of instantly-resolving promises — the event loop drained it, the
+    // keep-alive packets went unread, and the watchdog SIGKILLed the process (all seven
+    // 02:24-02:51 kills sat here, stack processTicksAndRejections). Out of the water there
+    // is nothing to chase and no way to reach the fish: end the attempt honestly.
     const chaseDeadline = Date.now() + MELEE_CHASE_MS;
     while (bot.entity.position.distanceTo(entity.position) > PVP_ATTACK_RANGE
-        && !bot.interrupt_code) {
+        && !bot.interrupt_code && bot.entity.isInWater && Date.now() < chaseDeadline) {
         const swim = await swimTowards(bot, entity.position.x, entity.position.z, chaseDeadline);
-        if (!swim.reached) break;
+        if (!swim.reached || !bot.entity.isInWater) break;
     }
     return bot.entity.position.distanceTo(entity.position) <= PVP_ATTACK_RANGE;
 }

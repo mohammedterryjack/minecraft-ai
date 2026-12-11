@@ -7,7 +7,17 @@
 // Verification stays state-based (verify.js); only verified outcomes change the learned numbers.
 import { LADDER, entryKey, ladderDone, NIGHT, unmetNeed } from './curriculum.js';
 
-export const LLM_TIMEOUT_MS = 120000;
+// fix255 (11 Dec): 120 s was a quarter of the 8-minute action budget and ate the whole
+// keep-alive window — a decision wait approaching 2×15000 ms starves the connection (the server
+// kicks the client, and the main-thread watchdog can fire; live 9-10 Dec: 295 decisions burned
+// 120 s each while :8090 hung, 0 failover because the race never let the request reject).
+// 30000 ms = the vanilla keep-alive kick bound (15000 ms × 2, same bound as the watchdog).
+export const LLM_TIMEOUT_MS = 30000;
+// While the endpoint is degraded (DEGRADE_AFTER timeouts in a row) each decision waits only this
+// long for a probe reply; a reply under the probe wait clears the latch (Mo, 11 Dec: fail fast,
+// do not burn 120 s/step). No failover routing here — that is failover.js/fail107 territory.
+export const LLM_PROBE_MS = 5000;
+export const DEGRADE_AFTER = 2;
 export const MAX_OPTIONS = 16;
 const PROMPT_CHAR_BUDGET = 12000;   // ~3-4k tokens: leaves room in the 8192-token context for the answer
 
@@ -198,22 +208,31 @@ export function parseChoice(text, options) {
 }
 
 // Ask the model; never throws. Falls back to the hint on timeout, error or invalid output.
+// fix255: the wait is bounded so a degraded endpoint cannot stall every step. h._llmStreak
+// counts timeout-class decisions in a row; from DEGRADE_AFTER on, the wait drops to
+// LLM_PROBE_MS (probe) — steps keep running on the hint, and a probe reply clears the latch.
 export async function decide(model, h, state, options, ctx = {}) {
     const hint = options.find(o => o.hint) || options[0];
     const t0 = Date.now();
     if (!model || typeof model.sendRequest !== 'function') return { option: hint, by: 'fallback', why: 'no model', ms: 0 };
+    const degraded = (h._llmStreak || 0) >= DEGRADE_AFTER;
+    if (degraded) console.log(`[harness] LLM endpoint degraded (${h._llmStreak} timeouts in a row): probing at ${LLM_PROBE_MS} ms, hint until it recovers`);
+    const waitMs = degraded ? LLM_PROBE_MS : (ctx.timeoutMs || LLM_TIMEOUT_MS);
     const prompt = buildPrompt(h, state, options, ctx);
     let timer;
     try {
         const reply = await Promise.race([
             model.sendRequest([{ role: 'user', content: prompt }], SYSTEM_PROMPT),
-            new Promise((_, rej) => { timer = setTimeout(() => rej(new Error('timeout')), ctx.timeoutMs || LLM_TIMEOUT_MS); }),
+            new Promise((_, rej) => { timer = setTimeout(() => rej(new Error('timeout')), waitMs); }),
         ]);
         const ms = Date.now() - t0;
+        h._llmStreak = 0;
+        if (degraded) console.log(`[harness] LLM endpoint recovered (probe reply in ${ms} ms)`);
         const c = parseChoice(reply, options);
         if (c.error) return { option: hint, by: 'fallback', why: `invalid: ${c.error}; reply ${String(reply).replace(/\s+/g, ' ').slice(0, 80)}`, ms };
         return { option: c.option, by: 'llm', reason: c.reason, ms };
     } catch (e) {
+        h._llmStreak = (h._llmStreak || 0) + 1;
         return { option: hint, by: 'fallback', why: String(e && e.message || e).slice(0, 80), ms: Date.now() - t0 };
     } finally { clearTimeout(timer); }
 }
