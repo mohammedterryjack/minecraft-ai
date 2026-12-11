@@ -156,3 +156,12 @@ Sim tests that cover the whole ladder: `node --test test/harness-*.test.js` (~5 
 - Watch next 2 h: hunt blaze attempts should appear (marker chase), park-on-4-interrupts should fire
   in hostile-dense ground (goal parks then RELOCATE/resume, not freeze), and nether deaths/hour
   vs the 21:29 baseline. If hunt still dies in lava pockets, the landing-cell design question stands.
+
+## Update 2026-12-11 ~11:55 GMT (Mo steering, 12:15 session)
+- LASTING PROCESS RULE (Mo, 6 lost runs to output truncation): think ≤15 lines/step; write findings
+  to notes/ as you go; act (edit/test/commit) in small steps — never a whole turn on analysis.
+- LASTING RULE (3rd LLM-outage nudge): on LLM outage, diagnose the backend FIRST; make decision
+  timeouts fail fast (short timeout + backoff) — never burn 120 s/step in fallback-timeout.
+- Live now: bot in the Nether; planner hinting find cherry_log/mangrove_log/pale_oak_log
+  (Overworld-only wood) as ONLY option → 240 s TIMEOUT/NO_TARGET loops; watchdog MAIN THREAD
+  BLOCKED SIGKILLs continue during fights (kill salmon / approachForMelee), runs 35→37.
