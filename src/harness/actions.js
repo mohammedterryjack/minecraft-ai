@@ -274,11 +274,26 @@ export async function actRetreat(bot) {
 
 export async function actTossJunk(bot, step) {
     const items = step.items || [{ item: step.item, count: step.count }];
+    const before = {};
+    for (const i of items) before[i.item] = countOf(bot, i.item);
     const res = [];
+    // Capture the discard's own output separately from the walk-away (a side effect), so VERIFY can
+    // classify a failed toss on the action's own lines only (fix258: the walk-away's "Path not found"
+    // was misread as NO_TARGET by classify()).
+    const outAt = bot.output || '';
     for (const i of items) { res.push(`${i.item}:${await skills.discard(bot, i.item, i.count)}`); if (bot.interrupt_code) break; }
+    const ownOutput = (bot.output || '').slice(outAt.length);
+    // The inventory update arrives after discard() resolves (bot.toss is a server round-trip). Wait for
+    // the removal to be reflected so the after-snapshot sees it (fix258: a stale after-snapshot made
+    // every toss look failed).
+    for (let i = 0; i < 20; i++) {
+        if (items.every(it => countOf(bot, it.item) < before[it.item] || before[it.item] === 0)) break;
+        if (bot.interrupt_code) break;
+        await sleepMs(100);
+    }
     // Walk away from the pile before the 2 s pickup delay ends, so it is not re-collected.
     const moved = await bounded(bot, walkAway(bot, 10), 15000);
-    return { detail: `discard ${res.join(' ')}; walked away ${moved}` };
+    return { detail: `discard ${res.join(' ')}; walked away ${moved}`, ownOutput };
 }
 
 // Bound a movement so a helper move (walk away, item pickup) cannot eat the whole action budget (live 23:35: a

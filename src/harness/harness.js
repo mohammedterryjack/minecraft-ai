@@ -477,15 +477,16 @@ export class Harness {
         if (!fn) throw new Error(`[harness] no action ${step.action}`);
         this.died = false;
         const t0 = Date.now();
-        let detail = '';
+        let detail = '', ownOutput = '';
         const run = await this.agent.actions.runAction(`harness:${label}`, async () => {
             const r = await interruptible(bot, () => fn(bot, step, ['find', 'hunt', 'relocate', 'fill', 'pour'].includes(step.action) ? this.mem : this.gd));
             detail = r && r.detail || '';
+            ownOutput = r && r.ownOutput || '';
         }, { timeout: TIMEOUT_MIN[step.action] || 2 });
         const secs = (Date.now() - t0) / 1000;
         if (!bot.entity) return;
         const after = await this.snapshot();
-        const v = verify(step, state, after, { died: this.died, interrupted: run.interrupted, timedout: run.timedout, output: `${detail}\n${run.message || ''}` });
+        const v = verify(step, state, after, { died: this.died, interrupted: run.interrupted, timedout: run.timedout, output: `${detail}\n${run.message || ''}`, ownOutput });
         const target = stepTarget(step);
         const learnable = !['shelter', 'retreat', 'relocate', 'equip'].includes(step.action);
         // fix248: mode-interrupt UNKNOWNs are not evidence an action cannot work (hostile-dense ground re-arms the

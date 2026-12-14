@@ -78,5 +78,9 @@ export function verify(step, before, after, run) {
     if (ok) return { verdict: 'TRUE', failure: null, gained, partial: (step.action !== 'find' && gained < (step.count || 1)) };
     if (run && run.timedout) return { verdict: 'FALSE', failure: 'TIMEOUT', gained: 0 };
     if (run && run.interrupted) return { verdict: 'UNKNOWN', failure: 'INTERRUPTED', gained: 0 };
-    return { verdict: 'FALSE', failure: classify(run && run.output), gained: 0 };
+    // fix258: classify only the output that belongs to the action itself, not walk-away/side-effect lines.
+    // Actions that report their own output (e.g. tossJunk's discard) are classified on it, so a side
+    // effect's "Path not found" is never misread as NO_TARGET.
+    const classOutput = (run && run.ownOutput) || (run && run.output);
+    return { verdict: 'FALSE', failure: classify(classOutput), gained: 0 };
 }
