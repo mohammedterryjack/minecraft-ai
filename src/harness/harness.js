@@ -55,6 +55,11 @@ import { setMovementStore } from '../utils/movement_model.js';
 const PLAYER_QUIET_MS = 90 * 1000;
 const PARK_MS = 15 * 60 * 1000;
 const BAN_MS = 10 * 60 * 1000;
+// fix257: a special that fails may name a remedy (e.g. "walk far away (>=400 blocks)"); the harness runs it on the
+// next step to escape the dead zone instead of re-picking the same failing special (live 13 Dec: build_nether_portal
+// re-picked for hours with that message while the bot never moved). The cooldown caps how fast a relocate can be
+// re-issued (the goal-parking logic then takes over), so an endlessly-bad area can't turn into a tight relocate loop.
+const REMEDY_COOLDOWN_MS = 5 * 60 * 1000;
 const BAD_FOOD = new Set(['rotten_flesh', 'spider_eye', 'poisonous_potato', 'pufferfish', 'suspicious_stew', 'chorus_fruit']);
 const JUNK = new Set(['dirt', 'gravel', 'andesite', 'diorite', 'granite', 'tuff', 'cobbled_deepslate', 'rotten_flesh', 'wheat_seeds', 'netherrack', 'sand', 'red_sand', 'dandelion', 'poppy', 'short_grass', 'kelp', 'calcite', 'dripstone_block', 'pointed_dripstone', 'flint', 'sandstone', 'mud', 'clay_ball']);
 const FOOD_ANIMALS = ['cow', 'pig', 'sheep', 'chicken', 'rabbit', 'mooshroom'];
@@ -379,6 +384,23 @@ export class Harness {
         const surv = this.survivalStep(state);
         if (surv && surv.step) { step = surv.step; why = surv.why; goal = { key: `survive:${step.action}`, item: step.item || step.target }; }
         else if (surv && surv.goal) { goal = surv.goal; why = surv.why; }
+        let forced = false;
+        // fix257: a special that just failed named a remedy (e.g. "walk far away (>=400 blocks)"); run it on the next
+        // step to escape the dead zone instead of re-picking the same failing special (live 13 Dec:
+        // build_nether_portal re-picked for hours with that message while the bot never moved).
+        if (!goal && this._pendingRemedy) {
+            const rm = this._pendingRemedy; this._pendingRemedy = null;
+            if (!this._remedyLast || Date.now() - this._remedyLast >= REMEDY_COOLDOWN_MS) {
+                this._remedyLast = Date.now();
+                step = { action: rm.action, target: rm.target || 'explore', dist: rm.dist };
+                goal = { key: `remedy:${rm.action}`, item: rm.target };
+                why = `remedy after failed special: ${rm.why || rm.action}`;
+                forced = true;
+                console.log(`[harness] REMEDY ${rm.action} ${rm.dist} blocks -> ${rm.target || 'explore'} (no LLM) — ${rm.why || rm.action}`);
+            } else {
+                console.log(`[harness] remedy for failed special skipped (cooldown < ${REMEDY_COOLDOWN_MS / 1000}s)`);
+            }
+        }
         if (!goal) {
             this._markMilestones(state);
             goal = nextLadderGoal(state, (k) => this._isParked(k));
@@ -417,7 +439,7 @@ export class Harness {
         // Reflexes (out of air, about to die with a mob near) are not deliberated: a human just does them.
         const reflex = step && ['surface', 'retreat'].includes(step.action);
         if (reflex) console.log(`[harness] DECIDE reflex ${stepLabel(step)} — ${why} (0 ms, no LLM)`);
-        if (this.decision === 'llm' && !reflex) {
+        if (this.decision === 'llm' && !reflex && !forced) {
             // The agent chooses: the planner's step (or survival step / special) is only the [hint] among legal actions.
             const hint = goal.special ? { special: goal.special, goalKey: goal.key, travelTo: goal.travelTo } : { step, goalKey: goal.key };
             const options = buildOptions(this, state, hint, { stepLabel, stepTarget });
@@ -570,8 +592,8 @@ export class Harness {
         const label = `special ${goal.special}`;
         console.log(`[harness] goal ${goal.key} (${why}); plan ${label}; doing ${label}`);
         this._status(goal, [label], label, null, why);
-        const t0 = Date.now(); let detail = '';
-        const run = await this.agent.actions.runAction(`harness:${label}`, async () => { const r = await interruptible(bot, () => sp.fn(bot, this.mem)); detail = r && r.detail || ''; }, { timeout: sp.min });
+        const t0 = Date.now(); let detail = '', remedy = null;
+        const run = await this.agent.actions.runAction(`harness:${label}`, async () => { const r = await interruptible(bot, () => sp.fn(bot, this.mem)); detail = r && r.detail || ''; remedy = r && r.remedy || null; }, { timeout: sp.min });
         const secs = (Date.now() - t0) / 1000;
         if (!bot.entity) return;
         const after = await this.snapshot();
@@ -586,6 +608,7 @@ export class Harness {
         this.mem.logEvent('actions', { goal: goal.key, action: 'special', target: goal.special, verdict, secs: Math.round(secs), pos: fmtPos(state.pos), detail });
         if (!done) {
             const n = (this.goalFails.get(goal.key) || 0) + 1; this.goalFails.set(goal.key, n);
+            if (remedy) this._pendingRemedy = remedy;
             if (n >= 3) { this.parked.set(goal.key, Date.now() + PARK_MS); this.goalFails.delete(goal.key); this.mem.addNote(`${goal.special}: 3 tries failed (${detail})`); console.log(`[harness] goal ${goal.key} parked 15 min`); }
         } else this.goalFails.delete(goal.key);
         this._status(goal, [label], label, verdict, detail);
