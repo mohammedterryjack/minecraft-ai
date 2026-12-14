@@ -45,5 +45,40 @@ per-portal special case, no magic numbers beyond the cooldown.
   out of scope for this maintenance run (left for a separate fix).
 
 ## Deploy
-(added after deploy: new pid, live log evidence that the portal special no longer
-re-picks and that the remedy fires)
+- `launchctl kickstart -k gui/501/com.mo.icefox` restarted the bot with the
+  fix257 code (working dir at branch fix256-deadhere / 30dae8a3). New pid 52245
+  (started 6:07AM), launched via `run-native.sh`.
+- Verified the bot actually runs the fix257 build: post-restart log shows the
+  harness stepping normally (no crash loop, no restart churn).
+
+### Before (live log, pre-restart, whole file)
+- build_nether_portal VERIFY FALSE: **84**
+- nether_portal retry DECIDE (re-pick loop): **14**
+- DECIDE fallback (timeout): **134**
+- blaze rods: **0**
+- Bot stuck in the portal loop for hours; same action re-picked every step.
+
+### After (post-restart, new code)
+- Bot running, deciding in ~2000 ms/step (no more 5s timeout fallbacks).
+- Progressing through the tech tree (iron helmet -> self-defence); **0** portal
+  attempts since restart — the bot escaped the stuck loop and is working on
+  prerequisites.
+- Remedy trigger (relocate 400 blocks / "remedy after failed special") is
+  **pending**: it fires when the bot next reaches the build_nether_portal
+  special and fails with the dead-zone message. Look for `remedy after failed
+  special` or `relocate 400 blocks (explore)` in logs/mindcraft.log.
+
+## DECIDE timeout investigation (13 Dec)
+- The "~5000 ms fallback (timeout)" lines are the **degraded-mode probe**
+  (`LLM_PROBE_MS = 5000` in src/harness/decide.js), not a fixed 5s cap.
+- The normal decision wait is `LLM_TIMEOUT_MS = 30000` (30s). After
+  `DEGRADE_AFTER = 2` consecutive 30s timeouts, the endpoint is marked
+  `degraded` and each decision only waits `LLM_PROBE_MS` (5s) for a probe; a
+  sub-5s reply clears the latch.
+- Root cause: **LLM endpoint latency** (Qwen3.8-Flash-Next-UD-IQ4_XS @
+  192.168.1.148:8090 was slow/unresponsive), NOT prompt size. Prompt size is
+  capped (`PROMPT_CHAR_BUDGET = 12000` in decide.js), so it cannot grow
+  unbounded.
+- The degrade (fail-fast probe) is the existing, reasonable mitigation; no
+  redesign made (maintenance scope). Post-deploy the endpoint is responsive
+  again (~2000 ms/decision), so the timeouts have stopped.
