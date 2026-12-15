@@ -33,7 +33,13 @@ function mkBot({ water = false, cave = false, entities = {} } = {}) {
         inventory: { items: () => [] },
         setControlState() {},
         async lookAt() {},
-        blockAt() { return { name: 'air', liquid: false }; },
+        blockAt(p) {
+            // solid ground under the surface (the bot stands on stone at y=64). An all-air world
+            // is not a real-game situation — a bot with no ground anywhere is falling — and
+            // fix247's scanStandArea correctly refuses to fight with no solid ground within
+            // 5 blocks, so the mock must model the ground it stands on.
+            return { name: p.y <= 63 ? 'stone' : 'air', liquid: false };
+        },
         async waitForTicks(n) { for (let t = 0; t < n; t++) await Promise.resolve(); },
         findBlock({ matching }) {
             if (water && matching({ name: 'water', position: new Vec3(10, 62, 0) })) return { position: new Vec3(10, 62, 0) };

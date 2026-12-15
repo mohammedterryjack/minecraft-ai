@@ -42,8 +42,16 @@ function mkBot({ mob = 'cod', distance = 20, pathStatus = 'noPath', shore = true
         async lookAt() {},
         nearestEntity: () => null,
         blockAt: (p) => {
-            const water = shore && p.x > 0 && p.y <= 33;
-            return { name: water ? 'water' : 'air', liquid: water, isEmpty: !water };
+            // a real pond: finite (far shore at x=36) with a solid bank at x<=0, not an
+            // infinite water body. The bot stands on solid ground at x=0; an all-air /
+            // infinite-pond world is not a real-game situation, and fix247's scanStandArea
+            // correctly refuses to fight inside a sealed pocket, so the mock must model
+            // the ground the bot stands on and a shore near the target.
+            const inPond = shore && p.x > 0 && p.x < 36;
+            const water = inPond && p.y <= 33;
+            return water ? { name: 'water', liquid: true, isEmpty: false }
+                : p.y <= 33 ? { name: 'stone', liquid: false, isEmpty: false }
+                : { name: 'air', liquid: false, isEmpty: true };
         },
         modes: { isOn: () => false },
         pathfinder: {
