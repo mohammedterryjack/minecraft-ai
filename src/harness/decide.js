@@ -19,6 +19,10 @@ export const LLM_TIMEOUT_MS = 30000;
 export const LLM_PROBE_MS = 5000;
 export const DEGRADE_AFTER = 2;
 export const MAX_OPTIONS = 16;
+// fix260: a step verified NO_EFFECT (no observable change — e.g. eat cancelled mid-interrupt) is hidden from the
+// options for this long, so the LLM cannot keep re-picking the same dead action (live 16 Dec 20:00-21:00:
+// "eat dried_kelp" 10x, food stuck at 16).
+export const NO_EFFECT_MS = 5 * 60 * 1000;
 const PROMPT_CHAR_BUDGET = 12000;   // ~3-4k tokens: leaves room in the 8192-token context for the answer
 
 export const SYSTEM_PROMPT = [
@@ -72,6 +76,9 @@ export function buildOptions(h, state, hint, { stepLabel, stepTarget }) {
         // (the 7-8 Dec loop was the model re-picking `relocate 120 blocks (explore)` every step; with the label
         // hidden it must re-aim, and in planner mode the hint path skips parked goals instead of idling on them).
         if (h.stallBlock && h.stallBlock.label === o.label && h.stallBlock.until > Date.now()) return;
+        // fix260: skip labels verified NO_EFFECT in the last 5 min (the LLM keeps re-picking the same dead
+        // action; after the window the option returns and can be retried).
+        if (h.noEffect && h.noEffect.some(e => e.label === o.label && Date.now() - e.t < NO_EFFECT_MS)) return;
         seen.add(o.label);
         out.push({ ...o, id: out.length + 1 });
     };

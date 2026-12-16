@@ -14,7 +14,7 @@ import { HarnessMemory } from './memory.js';
 import { nextLadderGoal, ladderDone, LADDER, NIGHT, entryKey } from './curriculum.js';
 import { ACTIONS, TIMEOUT_MIN, nearestBlock, nearestEntity, fluidSources, pourable } from './actions.js';
 import { verify } from './verify.js';
-import { buildOptions, decide } from './decide.js';
+import { buildOptions, decide, NO_EFFECT_MS } from './decide.js';
 import { setPortalSite, framePlaced } from './specials.js';
 import settings from '../agent/settings.js';
 import { scanNearby } from './perception.js';
@@ -97,6 +97,7 @@ export class Harness {
         this.startedAt = Date.now();
         this.trace = [];           // verified steps toward the current goal (for macros)
         this.recent = [];          // last results shown to the LLM: { label, verdict, failure, secs, by }
+        this.noEffect = [];        // fix260: { label, t } of steps verified NO_EFFECT in the last NO_EFFECT_MS
         this.lastBy = 'planner';
         this.decision = opts.decision || settings.decision || 'llm';
         this.status = { goal: null, plan: [], action: null, verdict: null, note: 'booting' };
@@ -536,6 +537,13 @@ export class Harness {
             }
         } else if (v.verdict === 'TRUE') this.findRepeat = null;
         if (v.failure === 'INVENTORY_FULL') this.forceToss = true;
+        if (v.verdict === 'NO_EFFECT') {
+            // fix260: record the label so buildOptions hides it for NO_EFFECT_MS (eat dried_kelp 10x with food
+            // stuck at 16: the mode interrupt cancelled each eat, verify saw no change, and the LLM kept
+            // re-picking it). The option returns after the window so a recovered action can still be retried.
+            this.noEffect.push({ label: stepLabel(step), t: Date.now() });
+            console.log(`[harness] ${label} verified NO_EFFECT — hidden from options for ${Math.round(NO_EFFECT_MS / 60000)} min`);
+        }
         if (v.verdict === 'TRUE') {
             this.consecutive.delete(sk);
             this.interrupts.delete(sk);
