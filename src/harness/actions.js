@@ -2,6 +2,7 @@
 // declared effect from a before/after state diff. Actions never throw past the harness.
 import * as skills from '../agent/library/skills.js';
 import * as world from '../agent/library/world.js';
+import { familyOf, isJunk, junkBatch, TOSS_TARGET_FREE } from './harness.js';
 import pf from 'mineflayer-pathfinder';
 
 export const TIMEOUT_MIN = { collect: 4, craft: 1.5, smelt: 4, find: 4, hunt: 10, kill: 2.5, eat: 0.5, shelter: 9, retreat: 1, tossJunk: 1.5, relocate: 5, leaveDim: 0.5, surface: 0.75, recover: 2, cast: 2, equip: 0.5, fill: 2, pour: 2 };
@@ -37,7 +38,6 @@ async function exploreHop(bot, mem, hop = 40) {
 
 import { scanNearby } from './perception.js';
 import { tierRank, habitatBlocks } from './gamedata.js';
-import { familyOf, isJunk } from './harness.js';
 import { portalSiteCells } from './specials.js';
 
 const dimOf = (bot) => String(bot.game && bot.game.dimension || 'overworld').replace('minecraft:', '');
@@ -196,6 +196,16 @@ function nearestNotExcluded(bot, block, exclude) {
 }
 
 export async function actCollect(bot, step, gd) {
+    // fix260: if the inventory is full, make space before collecting (the collect would otherwise fail INVENTORY_FULL and
+    // only toss on the next step). Toss a junk batch with the same hysteresis as the "nearly full" survival step.
+    if (bot.inventory && bot.inventory.emptySlotCount && bot.inventory.emptySlotCount() === 0) {
+        let inv = null;
+        try { inv = world.getInventoryCounts(bot); } catch (e) { inv = null; }
+        if (inv) {
+            const items = junkBatch(inv, TOSS_TARGET_FREE);
+            if (items.length) await actTossJunk(bot, { items, item: items[0].item, count: items[0].count, target: 'junk' }).catch(() => {});
+        }
+    }
     // A chance drop (gravel -> flint) is collected by digging the block itself, enough times to expect the count.
     // Always the block the planner chose (exact variant, e.g. deepslate_coal_ore), never the item name.
     const target = step.block;

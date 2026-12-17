@@ -675,7 +675,7 @@ export function gearToEquip(bot) {
     return null;
 }
 
-const TOSS_TARGET_FREE = 6;
+export const TOSS_TARGET_FREE = 6;
 // Junk stacks to toss, biggest first, enough to free `slots` slots (a stack of <= 64 is one slot).
 export function junkBatch(inv, slots) {
     const out = []; const left = { ...inv };
