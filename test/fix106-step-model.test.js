@@ -266,8 +266,8 @@ describe('fix106: code model is the Dell openai server and is not JSON mode', ()
         assert.deepEqual(mo.code_model, dell);
         assert.equal(mo.embedding.url, 'http://192.168.1.215:8082');
         assert.equal(mo.embedding.model, 'nomic-embed-text');
-        assert.equal(mo.code_model_free.url, 'http://192.168.1.215:11434');
-        assert.equal(mo.code_model_free.model, 'qwen2.5-coder:7b');
+        assert.equal(mo.code_model_free.url, 'http://192.168.1.215:8081/v1');
+        assert.equal(mo.code_model_free.model, '/Users/mohammed/models/gguf/Ternary-Bonsai-2.5-27B-PQ2_0.gguf');
     });
 
     it('prompter builds api openai through the factory, and the request has no JSON mode or generation cap', async () => {
