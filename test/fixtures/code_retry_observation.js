@@ -29,9 +29,9 @@ export const CODE_RETRY_78 = Object.freeze({
     contextTokens: 8192,
 });
 
-// workOf requires prompt_eval_duration, eval_count, and eval_duration on a chat reply. The overflow
-// threw before those durations were a successful sample. They are present so the reply shape is the
-// one the live bound reads; the token estimate uses prompt_eval_count and the char count only.
+// workOf reads prompt_eval_duration, eval_count, and eval_duration when present on a chat reply. The
+// overflow threw before those durations were a successful sample. They are present so the reply shape
+// is the one the live bound reads; the token estimate uses prompt_eval_count and the char count only.
 // call_durations converts durations from nanoseconds (ns / 1e6).
 const REPLY_DURATION_NS = 1e6;
 const REPLY_EVAL_COUNT = 1;
