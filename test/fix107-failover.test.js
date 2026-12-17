@@ -28,10 +28,9 @@ const settingsMod = await import('../src/agent/settings.js');
 const { setSettings } = settingsMod;
 
 const FAILOVER = {
-    api: 'ollama',
-    model: 'qwen2.5-coder:7b',
-    url: 'http://192.168.1.215:11434',
-    params: { keep_alive: -1 },
+    api: 'openai',
+    model: '/Users/mohammed/models/gguf/Ternary-Bonsai-2.5-27B-PQ2_0.gguf',
+    url: 'http://192.168.1.215:8081/v1',
 };
 
 function readBody(req) {
@@ -402,31 +401,31 @@ describe('fix107: failover is only the spec the profile declares', () => {
         }
     });
 
-    it('mo_bot declares the ollama coder for the Dell chat, step, and code models', () => {
+    it('mo_bot declares the Bonsai openai failover for the Dell chat, step, and code models', () => {
         const mo = JSON.parse(readFileSync(new URL('../profiles/mo_bot.json', import.meta.url), 'utf8'));
         assert.deepEqual(mo.model.failover, FAILOVER);
         assert.deepEqual(mo.code_model.failover, FAILOVER);
         assert.equal(Object.hasOwn(mo.embedding, 'failover'), false);
         assert.equal(Object.hasOwn(mo.code_model_free, 'failover'), false);
         assert.equal(Object.hasOwn(mo.vision_model, 'failover'), false);
-        assert.equal(Object.hasOwn(FAILOVER.params, 'num_ctx'), false);
-        assert.equal(Object.hasOwn(FAILOVER.params, 'num_predict'), false);
+        assert.equal(Object.hasOwn(FAILOVER.params ?? {}, 'num_ctx'), false);
+        assert.equal(Object.hasOwn(FAILOVER.params ?? {}, 'num_predict'), false);
         const before = structuredClone(mo.model);
         const chat = createModel(selectAPI(structuredClone(mo.model)));
         assert.equal(chat instanceof FailoverModel, true);
         assert.equal(chat.primary instanceof GPT, true);
-        assert.equal(chat.failover instanceof Ollama, true);
-        assert.equal(chat.failover.model_name, 'qwen2.5-coder:7b');
+        assert.equal(chat.failover instanceof GPT, true);
+        assert.equal(chat.failover.model_name, FAILOVER.model);
         assert.equal(chat.failover.url, FAILOVER.url);
-        assert.equal(chat.failover.params.keep_alive, -1);
-        assert.equal(Object.hasOwn(chat.failover.params, 'format'), false);
+        assert.equal(chat.failover.params, undefined);
+        assert.equal(Object.hasOwn(chat.failover.params ?? {}, 'format'), false);
         assert.equal(Object.hasOwn(chat.primary.params, 'response_format'), false);
         const stepSpec = structuredClone(mo.model);
         const step = createStepModel(stepSpec);
         assert.equal(step instanceof FailoverModel, true);
         assert.deepEqual(step.primary.params.response_format, { type: 'json_object' });
-        assert.equal(step.failover.params.format, 'json');
-        assert.equal(step.failover.params.keep_alive, -1);
+        assert.deepEqual(step.failover.params.response_format, { type: 'json_object' });
+        assert.equal(Object.hasOwn(step.failover.params, 'keep_alive'), false);
         assert.equal(Object.hasOwn(step.failover.params, 'num_ctx'), false);
         assert.equal(Object.hasOwn(step.primary.params, 'num_predict'), false);
         assert.deepEqual(stepSpec, before);

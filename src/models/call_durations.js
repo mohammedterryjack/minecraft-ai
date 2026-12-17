@@ -22,11 +22,21 @@ export function setCallDurationStore(store) {
 export function callDurationStore() { return _store; }
 
 const ms = ns => ns / 1e6;
-// Ollama reply counters -> evaluated work. Each endpoint reports its own fields; a missing one fails loud.
+// Ollama reply counters -> evaluated work. Each endpoint reports its own fields; a missing one is
+// recorded as null ("not reported"), never thrown. Servers that omit the timing counters (e.g.
+// llama.cpp's /api/embed reports prompt_eval_count but no total_duration/load_duration) still get
+// their wall time recorded and simply don't learn per-token rates. A null rate is left unlearned
+// (the call stays unbounded) rather than recorded as a false 0.
 export function workOf(endpoint, res) {
-    const need = (...ks) => { for (const k of ks) if (typeof res[k] !== 'number') throw new Error(`[call-durations] ${endpoint} reply has no numeric ${k}`); };
-    if (endpoint === '/api/embed') { need('prompt_eval_count', 'total_duration', 'load_duration'); return { pTok: res.prompt_eval_count, pMs: ms(res.total_duration - res.load_duration), gTok: 0, gMs: 0 }; }
-    if (endpoint === '/api/chat') { need('prompt_eval_count', 'prompt_eval_duration', 'eval_count', 'eval_duration'); return { pTok: res.prompt_eval_count, pMs: ms(res.prompt_eval_duration), gTok: res.eval_count, gMs: ms(res.eval_duration) }; }
+    const num = k => (typeof res[k] === 'number' ? res[k] : null);
+    if (endpoint === '/api/embed') {
+        const total = num('total_duration'), load = num('load_duration');
+        return { pTok: num('prompt_eval_count'), pMs: (total != null && load != null) ? ms(total - load) : null, gTok: 0, gMs: 0 };
+    }
+    if (endpoint === '/api/chat') {
+        const pDur = num('prompt_eval_duration'), gDur = num('eval_duration');
+        return { pTok: num('prompt_eval_count'), pMs: pDur != null ? ms(pDur) : null, gTok: num('eval_count'), gMs: gDur != null ? ms(gDur) : null };
+    }
     throw new Error(`[call-durations] no work model for endpoint ${endpoint}`);
 }
 // What a request lets the model do: its prompt size in chars and how many tokens it may generate (null: not derivable).
@@ -46,13 +56,13 @@ export function recordCall(key, wallMs, chars, work) {
     if (!_store[key]) _store[key] = { n: 0, min: wallMs, max: wallMs };
     const s = _store[key];
     s.n += 1; if (wallMs < s.min) s.min = wallMs; if (wallMs > s.max) s.max = wallMs;
-    if (work.pTok > 0) {
+    if (work.pTok != null && work.pTok > 0 && work.pMs != null) {
         const cpt = chars / work.pTok, pRate = work.pMs / work.pTok;
         if (s.cpt === undefined || cpt < s.cpt) s.cpt = cpt;
         if (s.pRate === undefined || pRate > s.pRate) s.pRate = pRate;
     }
-    if (work.gTok > 0) { const gRate = work.gMs / work.gTok; if (s.gRate === undefined || gRate > s.gRate) s.gRate = gRate; }
-    const over = Math.max(0, wallMs - work.pMs - work.gMs);
+    if (work.gTok != null && work.gTok > 0 && work.gMs != null) { const gRate = work.gMs / work.gTok; if (s.gRate === undefined || gRate > s.gRate) s.gRate = gRate; }
+    const over = Math.max(0, wallMs - (work.pMs || 0) - (work.gMs || 0));
     if (s.over === undefined || over > s.over) s.over = over;
 }
 // null with a reason when this key has not learned what the bound needs yet

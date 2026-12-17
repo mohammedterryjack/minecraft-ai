@@ -455,16 +455,95 @@ const modes_list = [
     }
 ];
 
+// fix261: no-progress backoff for modes. Live 17 Dec (icefox at (0,32,3) in abh:void since
+// ~yesterday evening): mode:self_defense (vs an unhurtable mannequin, ~21 s each) and
+// mode:unstuck ("no traversable route") kept interrupting the harness's decided action
+// (leaveDim sneak) forever, so leaveDim never ran and the bot never left the dimension.
+//
+// A mode run that ends without moving (beyond NO_PROGRESS_EPSILON), without any health
+// change (bot or target), is fruitless: it cannot be improving world state. After
+// NO_PROGRESS_LIMIT consecutive fruitless runs, that mode is suppressed for
+// NO_PROGRESS_SUPPRESS_MS so the harness's decided action can run. Any progress (movement,
+// damage dealt or taken) resets the counter — real combat always counts as progress, so a
+// fight is never suppressed.
+export const NO_PROGRESS_EPSILON = 0.5;     // blocks: less movement than this over a whole run = not moving
+export const NO_PROGRESS_LIMIT = 3;         // consecutive fruitless runs before suppression
+export const NO_PROGRESS_SUPPRESS_MS = 60000; // suppression duration (~60 s)
+
+// fix261: snapshot the state a mode run is judged on (position, bot health, target health).
+// The target-health read is best-effort: it only exists to count "damage dealt" as progress,
+// and it requires the bot to support an entity scan (bot.nearestEntity). A bot without that
+// capability (e.g. the minimal test mocks) degrades to position + health only. A measurement
+// must never abort a mode run — guarding it the same way as the optional bot.entity below.
+export function snapshotState(bot) {
+    let targetHealth = null;
+    if (typeof bot.nearestEntity === 'function') {
+        const target = world.getNearestEntityWhere(bot, entity => mc.isHostile(entity), 8);
+        if (target) targetHealth = target.health;
+    }
+    return {
+        pos: bot.entity ? bot.entity.position.clone() : null,
+        health: bot.health,
+        targetHealth
+    };
+}
+
+// fix261: true when the mode run moved the bot, changed the bot's health, or changed the
+// target's health — i.e. the run did something real (combat damage dealt or taken included)
+export function madeProgress(before, after) {
+    if (before.pos && after.pos && before.pos.distanceTo(after.pos) > NO_PROGRESS_EPSILON) return true;
+    if (before.health !== after.health) return true;
+    return before.targetHealth !== after.targetHealth;
+}
+
+// fix261: a mode is suppressed (no update, no execute) until suppressedUntil passes
+export function isSuppressed(mode) {
+    return !!(mode.suppressedUntil && Date.now() < mode.suppressedUntil);
+}
+
+// fix261: judge a completed (non-interrupted) mode run. A run that made no progress increments
+// the per-mode fruitless counter; once the counter reaches NO_PROGRESS_LIMIT the mode is
+// suppressed for NO_PROGRESS_SUPPRESS_MS (counter resets). Any progress (movement, damage
+// dealt/taken) resets the counter, so real combat or forward movement never triggers backoff.
+// Returns { fruitless, suppressed }.
+export function judgeFruitless(mode, before, after) {
+    if (madeProgress(before, after)) {
+        mode.fruitlessCount = 0;
+        return { fruitless: false, suppressed: false };
+    }
+    mode.fruitlessCount = (mode.fruitlessCount || 0) + 1;
+    if (mode.fruitlessCount >= NO_PROGRESS_LIMIT) {
+        mode.fruitlessCount = 0;
+        mode.suppressedUntil = Date.now() + NO_PROGRESS_SUPPRESS_MS;
+        return { fruitless: true, suppressed: true };
+    }
+    return { fruitless: true, suppressed: false };
+}
+
 async function execute(mode, agent, func, timeout=-1) {
     if (agent.self_prompter.isActive())
         agent.self_prompter.stopLoop();
     let interrupted_action = agent.actions.currentActionLabel;
     mode.active = true;
+    const before = snapshotState(agent.bot); // fix261: snapshot before the run
     let code_return = await agent.actions.runAction(`mode:${mode.name}`, async () => {
         await func();
     }, { timeout });
     mode.active = false;
     console.log(`Mode ${mode.name} finished executing, code_return: ${code_return.message}`);
+    // fix261: judge the run. An interrupted run is not judged — something else took over
+    // mid-run, so its result is unknown.
+    if (!code_return.interrupted) {
+        const after = snapshotState(agent.bot);
+        const { fruitless, suppressed } = judgeFruitless(mode, before, after);
+        if (fruitless) {
+            if (suppressed) {
+                console.log(`[modes] ${mode.name} suppressed for ${NO_PROGRESS_SUPPRESS_MS / 1000}s (no progress); harness action can run`);
+            } else {
+                console.log(`[modes] ${mode.name} fruitless (no progress) ${mode.fruitlessCount}/${NO_PROGRESS_LIMIT}`);
+            }
+        }
+    }
 
     let should_reprompt = 
         interrupted_action && // it interrupted a previous action
@@ -555,7 +634,7 @@ class ModeController {
         }
         for (let mode of modes_list) {
             let interruptible = mode.interrupts.some(i => i === 'all') || mode.interrupts.some(i => i === _agent.actions.currentActionLabel);
-            if (mode.on && !mode.paused && !mode.active && (_agent.isIdle() || interruptible)) {
+            if (mode.on && !mode.paused && !mode.active && !isSuppressed(mode) && (_agent.isIdle() || interruptible)) {
                 await mode.update(_agent);
             }
             if (mode.active) break;

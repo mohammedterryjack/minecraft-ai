@@ -50,8 +50,30 @@ describe('fix63: request-scaled learned bound', () => {
         cd.recordCut('q /api/chat', b.ms + 5000, b);
         assert.ok(cd.callBound('q /api/chat', shape).ms >= b.ms + 5000);
     });
-    it('reply counters are required (fail loud), per endpoint', () => {
-        assert.throws(() => cd.workOf('/api/chat', { prompt_eval_count: 1 }), /no numeric prompt_eval_duration/);
+    it('reply counters are optional (record what is present, never throw), per endpoint', () => {
+        // llama.cpp /api/embed reports prompt_eval_count but no total_duration/load_duration -> the timing
+        // is null, never a throw, and the generation fields stay zero (embed never generates)
+        assert.deepStrictEqual(cd.workOf('/api/embed', { prompt_eval_count: 3 }), { pTok: 3, pMs: null, gTok: 0, gMs: 0 });
+        // a chat reply with only the prompt count
+        assert.deepStrictEqual(cd.workOf('/api/chat', { prompt_eval_count: 1 }), { pTok: 1, pMs: null, gTok: null, gMs: null });
+        // full counters still yield the same rates as before the change
         assert.deepStrictEqual(cd.workOf('/api/embed', { prompt_eval_count: 3, total_duration: 5e6, load_duration: 1e6 }), { pTok: 3, pMs: 4, gTok: 0, gMs: 0 });
+        // unknown endpoints still fail loud
+        assert.throws(() => cd.workOf('/api/unknown', {}), /no work model for endpoint/);
+    });
+    it('missing timing counters record wall time but never learn a false rate (stays unbounded)', () => {
+        cd.setCallDurationStore({});
+        // llama.cpp embed: prompt_eval_count present, total_duration/load_duration absent
+        cd.recordCall('e /api/embed', 150, 5000, cd.workOf('/api/embed', { prompt_eval_count: 100 }));
+        cd.recordCall('e /api/embed', 160, 5000, cd.workOf('/api/embed', { prompt_eval_count: 100 }));
+        const b = cd.callBound('e /api/embed', { chars: 5000, genBudget: () => 0 });
+        assert.strictEqual(b.ms, null, 'no pRate learned without timing counters -> unbounded, never a guessed bound');
+        assert.match(b.why, /no successful call with reply counters learned yet/);
+    });
+    it('full counters still learn rates and a request-scaled bound (regression guard)', () => {
+        cd.setCallDurationStore({});
+        cd.recordCall('f /api/embed', 100, 40, cd.workOf('/api/embed', { prompt_eval_count: 10, total_duration: 90e6, load_duration: 10e6 }));
+        const b = cd.callBound('f /api/embed', { chars: 40, genBudget: () => 0 });
+        assert.strictEqual(b.ms, 20 + 8 * 10, 'timing present -> pRate 8 ms/tok learned, bound = over(20) + pRate*pTok');
     });
 });
