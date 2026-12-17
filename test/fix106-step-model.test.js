@@ -97,10 +97,9 @@ after(() => {
 });
 
 const failover = {
-    api: 'ollama',
-    model: 'qwen2.5-coder:7b',
-    url: 'http://192.168.1.215:11434',
-    params: { keep_alive: -1 },
+    api: 'openai',
+    model: '/Users/mohammed/models/gguf/Ternary-Bonsai-2.5-27B-PQ2_0.gguf',
+    url: 'http://192.168.1.215:8081/v1',
 };
 
 const dell = {
@@ -122,7 +121,7 @@ function assertNoCap(obj) {
 }
 
 describe('fix106: voyager step model comes from profile.model', () => {
-    it('openai profile.model is the openai client, with a declared ollama failover and JSON mode on both', () => {
+    it('openai profile.model is the openai client, with a declared Bonsai openai failover and JSON mode on both', () => {
         const mo = JSON.parse(readFileSync(new URL('../profiles/mo_bot.json', import.meta.url), 'utf8'));
         assert.deepEqual(mo.model, dell);
         const before = structuredClone(mo.model);
@@ -130,19 +129,19 @@ describe('fix106: voyager step model comes from profile.model', () => {
         assert.equal(model instanceof FailoverModel, true);
         assert.equal(model.primary instanceof GPT, true);
         assert.equal(model.primary instanceof Ollama, false);
-        assert.equal(model.failover instanceof Ollama, true);
+        assert.equal(model.failover instanceof GPT, true);
         assert.equal(model.primary.model_name, dell.model);
         assert.equal(model.primary.url, dell.url);
         assert.deepEqual(model.primary.params.response_format, { type: 'json_object' });
         assert.deepEqual(model.primary.params.chat_template_kwargs, { enable_thinking: false });
         assert.equal(model.failover.model_name, failover.model);
         assert.equal(model.failover.url, failover.url);
-        assert.equal(model.failover.params.format, 'json');
-        assert.equal(model.failover.params.keep_alive, -1);
+        assert.deepEqual(model.failover.params.response_format, { type: 'json_object' });
+        assert.equal(Object.hasOwn(model.failover.params, 'keep_alive'), false);
         assert.equal(Object.hasOwn(model.failover.params, 'num_ctx'), false);
         assert.equal(Object.hasOwn(model.failover.params, 'num_predict'), false);
         assert.deepEqual(mo.model.params, { chat_template_kwargs: { enable_thinking: false } });
-        assert.deepEqual(mo.model.failover.params, { keep_alive: -1 });
+        assert.equal(mo.model.failover.params, undefined);
         assertNoCap(model.primary.params);
         assert.equal(Object.hasOwn(model.primary.params, 'keep_alive'), false);
         assert.equal(Object.hasOwn(model.primary.params, 'format'), false);
@@ -265,7 +264,7 @@ describe('fix106: code model is the Dell openai server and is not JSON mode', ()
         const mo = JSON.parse(readFileSync(new URL('../profiles/mo_bot.json', import.meta.url), 'utf8'));
         assert.deepEqual(mo.code_model, mo.model);
         assert.deepEqual(mo.code_model, dell);
-        assert.equal(mo.embedding.url, 'http://192.168.1.215:11434');
+        assert.equal(mo.embedding.url, 'http://192.168.1.215:8082');
         assert.equal(mo.embedding.model, 'nomic-embed-text');
         assert.equal(mo.code_model_free.url, 'http://192.168.1.215:11434');
         assert.equal(mo.code_model_free.model, 'qwen2.5-coder:7b');
