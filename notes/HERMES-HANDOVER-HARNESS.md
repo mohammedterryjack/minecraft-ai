@@ -165,3 +165,8 @@ Sim tests that cover the whole ladder: `node --test test/harness-*.test.js` (~5 
 - Live now: bot in the Nether; planner hinting find cherry_log/mangrove_log/pale_oak_log
   (Overworld-only wood) as ONLY option → 240 s TIMEOUT/NO_TARGET loops; watchdog MAIN THREAD
   BLOCKED SIGKILLs continue during fights (kill salmon / approachForMelee), runs 35→37.
+
+## Update 2026-12-18 ~04:05 GMT (fix263: cap in-flight embeds at llama.cpp accept-queue)
+- fix263 shipped: EMBED_CONCURRENCY=16 caps in-flight embeds so all 72 skill docs embed against llama.cpp :8082 (was 35/37 degraded under load). e8e7ea2e, PR #256 merged to main (994e11fd), full suite 1792/1792.
+- Deployed: icefox restarted via `launchctl kickstart -k gui/501/com.mo.icefox` (pid 5596, not crash-looping).
+- Verified live: new bot startup logs "skill docs: 72 embedded, 0 degraded to lexical search" (pre-fix old bot showed 35/37 and 0/72 degraded).
