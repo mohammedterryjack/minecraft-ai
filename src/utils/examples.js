@@ -1,5 +1,6 @@
 import { cosineSimilarity, lexicalSimilarity } from './math.js';
 import { stringifyTurns } from './text.js';
+import { runWithConcurrency, EMBED_CONCURRENCY } from './concurrency.js';
 
 export class Examples {
     constructor(model, select_num=2) {
@@ -43,16 +44,15 @@ export class Examples {
         // every sibling rejection unhandled — under brain=harness an unhandledRejection is FATAL
         // (harness.js installs the agent.fatal handler), so a down endpoint kills the process even without
         // the old re-throw. Failures now mark the class degraded instead.
-        const embeddingPromises = examples.map(example => {
+        // fix263: cap in-flight embeds at EMBED_CONCURRENCY; firing every example turn at once overflows the
+        // llama.cpp embed server's accept queue (192.168.1.215:8082) and the excess degrade to lexical search.
+        await runWithConcurrency(examples, EMBED_CONCURRENCY, async (example) => {
             const turn_text = this.turnsToText(example);
             return this.model.embed(turn_text)
                 .then(embedding => {
                     this.embeddings[turn_text] = embedding;
                 }, err => this._degrade('load', err));
         });
-
-        // Wait for all embeddings to complete
-        await Promise.all(embeddingPromises);
     }
 
     async getRelevant(turns) {

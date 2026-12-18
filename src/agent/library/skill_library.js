@@ -1,5 +1,6 @@
 import { cosineSimilarity, lexicalSimilarity } from '../../utils/math.js';
 import { getSkillDocs } from './index.js';
+import { runWithConcurrency, EMBED_CONCURRENCY } from '../../utils/concurrency.js';
 
 export class SkillLibrary {
     constructor(agent,embedding_model) {
@@ -27,7 +28,9 @@ export class SkillLibrary {
         this.skill_docs = skillDocs;
         if (!this.embedding_model) throw new Error('[skill_library] embedding model required (no fallback)');
         let embedded = 0, failed = 0;
-        await Promise.all(skillDocs.map(async (doc) => {
+        // fix263: cap in-flight embeds at EMBED_CONCURRENCY; firing all 72 skill docs at once overflows the
+        // llama.cpp embed server's accept queue (192.168.1.215:8082) and the excess degrade to lexical search.
+        await runWithConcurrency(skillDocs, EMBED_CONCURRENCY, async (doc) => {
             const func_name_desc = doc.split('\n').slice(0, 2).join('');
             try {
                 this.skill_docs_embeddings[doc] = await this.embedding_model.embed(func_name_desc);
@@ -36,7 +39,7 @@ export class SkillLibrary {
                 this._degrade('init', err);
                 failed++;
             }
-        }));
+        });
         console.log(`[skill_library] skill docs: ${embedded} embedded, ${failed} degraded to lexical search`);
         this.always_show_skills_docs = {};
         for (const skillName of this.always_show_skills) {
