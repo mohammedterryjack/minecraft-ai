@@ -191,3 +191,28 @@ Sim tests that cover the whole ladder: `node --test test/harness-*.test.js` (~5 
 - Note: fix264 is conditional (fires only on a full kept-item inventory + a chest in range); it
   will not appear in a short log window unless the bot fills its inventory. Watch for chest
   deposit lines or fewer inventory-full failures as it engages.
+
+## Update 2026-12-19 ~18:35 GMT (fix265: judge interrupted mode runs for progress — mode starvation)
+- Live before: icefox (pid 79921) hard-locked in `abh:void` at (0,32,2) with 1954x
+  `[harness] a mode took over while deciding; skipping leaveDim abh:void`. Root cause: `self_defense`
+  was interrupted by `unstuck` every ~20s, and fix261's no-progress backoff only judged
+  NON-interrupted runs, so `self_defense` never accumulated `fruitlessCount`, was never suppressed,
+  and starved the harness's decided action (`leaveDim`) forever.
+- fix265: `execute()` (src/agent/modes.js) now judges EVERY run — interrupted or not — via the same
+  `snapshotState`/`madeProgress` check. Progress (movement, bot or target health change) still resets
+  the counter, so real combat/movement never triggers backoff. The reprompt branch (`should_reprompt`)
+  is unchanged (`!code_return.interrupted` still guards it). `execute` is now exported for the test.
+- Files: src/agent/modes.js (execute: always judge), test/fix265-mode-starvation.test.js (4 tests:
+  interrupted no-progress accumulates + suppresses; interrupted movement/health = progress;
+  non-interrupted no-progress still fruitless = no regression).
+- Full npm test: 1802/1802 (1798 pre-fix265 baseline + 4 new). PR #258 merged to main (squash),
+  commit 1b4b45a8.
+- Deployed: icefox restarted via `launchctl kickstart -k gui/501/com.mo.icefox` (new pid 10664,
+  old pid 79921/79932 exited 143). Clean boot verified: logged in, "skill docs: 72 embedded,
+  0 degraded", no crash loop, no new `[exit] LOUD`.
+- Live observation post-deploy: `self_defense` now accumulates fruitless (1/3, 2/3) across its
+  interrupted runs and hits `suppressed for 60s (no progress); harness action can run`; zero
+  `skipping leaveDim` lines post-boot; the bot LEFT abh:void (back in overworld at y79) and the
+  harness's `[harness] VERIFY` lines resumed (hunt blaze, relocate, recover items). Remaining deaths
+  are the KNOWN NETHER-LANDING gap (bot entered the nether via the existing portal and died on a
+  fall) — a separate design question for Mo, not this fix.
