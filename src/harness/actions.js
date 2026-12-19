@@ -2,10 +2,10 @@
 // declared effect from a before/after state diff. Actions never throw past the harness.
 import * as skills from '../agent/library/skills.js';
 import * as world from '../agent/library/world.js';
-import { familyOf, isJunk, junkBatch, TOSS_TARGET_FREE } from './harness.js';
+import { depositCandidates, familyOf, isJunk, junkBatch, TOSS_TARGET_FREE } from './harness.js';
 import pf from 'mineflayer-pathfinder';
 
-export const TIMEOUT_MIN = { collect: 4, craft: 1.5, smelt: 4, find: 4, hunt: 10, kill: 2.5, eat: 0.5, shelter: 9, retreat: 1, tossJunk: 1.5, relocate: 5, leaveDim: 0.5, surface: 0.75, recover: 2, cast: 2, equip: 0.5, fill: 2, pour: 2 };
+export const TIMEOUT_MIN = { collect: 4, craft: 1.5, smelt: 4, find: 4, hunt: 10, kill: 2.5, eat: 0.5, shelter: 9, retreat: 1, tossJunk: 1.5, depositChest: 3, relocate: 5, leaveDim: 0.5, surface: 0.75, recover: 2, cast: 2, equip: 0.5, fill: 2, pour: 2 };
 
 // Ores live underground: a "find" for them digs down toward their band instead of walking the surface.
 const ORE_Y = { coal_ore: 40, iron_ore: 16, deepslate_iron_ore: 0, copper_ore: 40, gold_ore: -10, deepslate_gold_ore: -16, redstone_ore: -40, deepslate_redstone_ore: -50, diamond_ore: -54, deepslate_diamond_ore: -54, lapis_ore: 0, deepslate_lapis_ore: -20, deepslate_coal_ore: 0 };
@@ -198,12 +198,19 @@ function nearestNotExcluded(bot, block, exclude) {
 export async function actCollect(bot, step, gd) {
     // fix260: if the inventory is full, make space before collecting (the collect would otherwise fail INVENTORY_FULL and
     // only toss on the next step). Toss a junk batch with the same hysteresis as the "nearly full" survival step.
+    // fix264: if the inventory is full of kept items (no junk to toss), deposit the surplus into the nearest
+    // chest to make space. If no chest is within 32 blocks, keep the current behaviour (the collect fails
+    // INVENTORY_FULL; kept items are never silently tossed).
     if (bot.inventory && bot.inventory.emptySlotCount && bot.inventory.emptySlotCount() === 0) {
         let inv = null;
         try { inv = world.getInventoryCounts(bot); } catch (e) { inv = null; }
         if (inv) {
             const items = junkBatch(inv, TOSS_TARGET_FREE);
             if (items.length) await actTossJunk(bot, { items, item: items[0].item, count: items[0].count, target: 'junk' }).catch(() => {});
+            if (bot.inventory.emptySlotCount() === 0) {
+                const dep = depositCandidates(inv, bot.food, Object.keys(bot.registry.foodsByName || {}));
+                if (dep.length) await actDepositChest(bot, { items: dep, target: 'chest' }).catch(() => {});
+            }
         }
     }
     // A chance drop (gravel -> flint) is collected by digging the block itself, enough times to expect the count.
@@ -304,6 +311,35 @@ export async function actTossJunk(bot, step) {
     // Walk away from the pile before the 2 s pickup delay ends, so it is not re-collected.
     const moved = await bounded(bot, walkAway(bot, 10), 15000);
     return { detail: `discard ${res.join(' ')}; walked away ${moved}`, ownOutput };
+}
+
+// fix264: the inventory is full of kept items (no junk to toss). Deposit the surplus into the nearest chest
+// to make space for the next collect. Essential gear is never deposited (the candidates are pre-filtered).
+// If no chest is within 32 blocks, keep the current behaviour: report NO_TARGET and never silently toss kept
+// items (the collect fails INVENTORY_FULL as before).
+export async function actDepositChest(bot, step) {
+    const items = step.items || [];
+    if (!items.length) return { detail: 'NO_TARGET: nothing to deposit' };
+    const chest = world.getNearestBlock(bot, 'chest', 32);
+    if (!chest) return { detail: 'NO_TARGET: no chest within 32' };
+    const before = {};
+    for (const i of items) before[i.item] = countOf(bot, i.item);
+    const res = [];
+    const deposited = [];
+    for (const i of items) {
+        const ok = await skills.putInChest(bot, i.item, i.count);
+        res.push(`${i.item}:${ok}`);
+        if (ok) deposited.push(i);
+        if (!ok || bot.interrupt_code) break;
+    }
+    // The inventory update arrives after the deposit resolves (server round-trip). Wait for the removal to be
+    // reflected so the after-snapshot sees it (fix258: a stale after-snapshot made every toss look failed).
+    for (let i = 0; i < 20 && deposited.length; i++) {
+        if (deposited.every(it => countOf(bot, it.item) < before[it.item] || before[it.item] === 0)) break;
+        if (bot.interrupt_code) break;
+        await sleepMs(100);
+    }
+    return { detail: `putInChest ${res.join(' ')} at ${chest.position}` };
 }
 
 // Bound a movement so a helper move (walk away, item pickup) cannot eat the whole action budget (live 23:35: a
@@ -538,4 +574,4 @@ export async function pickupUseful(bot, want = null) {
 // map — every hunt step (538x over ~3 h, 0 executed) threw '[harness] no action hunt' and the bot idled at 0 progress.
 // Any action label the planner/decide can emit must exist here (guarded by test/fix253-action-registry.test.js):
 // TIMEOUT_MIN keys = emittable labels, ACTIONS keys = dispatchable handlers; the first must be a subset of the second.
-export const ACTIONS = { find: actFind, collect: actCollect, craft: actCraft, smelt: actSmelt, kill: actKill, eat: actEat, shelter: actShelter, retreat: actRetreat, tossJunk: actTossJunk, relocate: actRelocate, equip: actEquip, fill: actFill, pour: actPour, leaveDim: actLeaveDim, surface: actSurface, recover: actRecover, cast: actCast, hunt: actHunt };
+export const ACTIONS = { find: actFind, collect: actCollect, craft: actCraft, smelt: actSmelt, kill: actKill, eat: actEat, shelter: actShelter, retreat: actRetreat, tossJunk: actTossJunk, depositChest: actDepositChest, relocate: actRelocate, equip: actEquip, fill: actFill, pour: actPour, leaveDim: actLeaveDim, surface: actSurface, recover: actRecover, cast: actCast, hunt: actHunt };

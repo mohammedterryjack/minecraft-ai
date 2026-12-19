@@ -347,6 +347,14 @@ export class Harness {
             // one stack at the bot's feet re-collected it next step, dirt/diorite forever).
             const items = junkBatch(state.inv, Math.max(1, TOSS_TARGET_FREE - state.emptySlots));
             if (items.length) return { step: { action: 'tossJunk', item: items[0].item, count: items[0].count, items, target: 'junk' }, why: `inventory nearly full (${state.emptySlots} free)` };
+            // fix264: no junk to toss — the inventory is full of kept items (ores, ingots, blocks). Deposit the
+            // surplus kept items into the nearest chest instead of failing the collect with INVENTORY_FULL. When no
+            // chest is within 32 blocks, keep the current behavior (the deposit step reports NO_TARGET) — never
+            // silently toss kept items.
+            if (state.emptySlots === 0) {
+                const dep = depositCandidates(state.inv, state.food, Object.keys(this.agent.bot.registry.foodsByName || {}));
+                if (dep.length) return { step: { action: 'depositChest', items: dep, target: 'chest' }, why: `inventory full of kept items (${state.emptySlots} free)` };
+            }
         }
         return null;
     }
@@ -701,6 +709,30 @@ export function junkToToss(inv) {
     }
     return best;
 }
+// fix264: gear that never leaves the inventory: tools, weapons, armor, bucket, shield, flint_and_steel,
+// obsidian, bow, arrow. Everything else in KEEP is depositable into a chest when the inventory is full of
+// kept items (fix264).
+const ESSENTIAL = /(_pickaxe|_axe|_sword|_shovel|shield|_helmet|_chestplate|_leggings|_boots|bucket|flint_and_steel|obsidian|^bow$|^arrow$)/;
+export function isEssential(name) {
+    return ESSENTIAL.test(name);
+}
+// fix264: kept items that can be deposited into a chest to free inventory space: ores, ingots, blocks, and
+// food only when the bot is not hungry (the eat step triggers at food <= 14, so food at 15+ is safe to store).
+// Cobblestone below BUILD_RESERVE is reserved, as with the junk toss. Returns the depositable stacks, largest
+// count first, with counts already capped so nothing below the build reserve is deposited.
+export function depositCandidates(inv, food, foodNames) {
+    const foods = new Set(foodNames || []);
+    const out = [];
+    for (const [item, count] of Object.entries(inv)) {
+        if (!count || !KEEP.test(item) || isEssential(item)) continue;
+        if (foods.has(item) && food < 15) continue;
+        const c = item === 'cobblestone' ? Math.max(0, count - BUILD_RESERVE) : count;
+        if (!c) continue;
+        out.push({ item, count: c });
+    }
+    out.sort((a, b) => b.count - a.count);
+    return out;
+}
 
 export function stepTarget(step) { return ['collect', 'fill', 'pour'].includes(step.action) ? step.block : (step.entity || step.item || step.target); }
 // Death summary for the state: only while recent (drops despawn after 5 min; the note matters for ~15 min).
@@ -723,6 +755,7 @@ export function stepLabel(step) {
         case 'hunt': return `hunt ${step.entity} (search where ${step.entity} spawns, then close in)`;
         case 'eat': return `eat ${step.item}`;
         case 'tossJunk': return step.items && step.items.length > 1 ? `toss ${step.items.map(i => `${i.count} ${i.item}`).join(', ')}` : `toss ${step.count} ${step.item}`;
+        case 'depositChest': return `deposit ${step.items.map(i => `${i.count} ${i.item}`).join(', ')} in chest`;
         case 'equip': return `equip ${step.item}`;
         case 'fill': return `fill ${step.uses || 'bucket'} with ${step.block}`;
         case 'pour': return `pour water on lava for ${step.count} obsidian`;

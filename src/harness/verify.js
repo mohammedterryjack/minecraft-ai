@@ -39,6 +39,11 @@ export function verify(step, before, after, run) {
         case 'tossJunk':
             // Verified after the walk-away: the tossed items must still be gone (not re-collected).
             ok = (step.items || [{ item: step.item }]).every(i => gain(i.item) < 0); break;
+        case 'depositChest':
+            // Verified after the deposit: at least one deposited item must be gone from the inventory (a chest
+            // is finite, so a partially-full chest leaves later items behind — counting "made progress" as
+            // success avoids a retry loop, while a fully-blocked chest deposits nothing and fails loudly).
+            ok = (step.items || [{ item: step.item }]).some(i => gain(i.item) < 0); break;
         case 'cast':
         case 'pour':
             ok = !!(after.sees && after.sees('block', 'obsidian')); gained = ok ? 1 : 0; break;
