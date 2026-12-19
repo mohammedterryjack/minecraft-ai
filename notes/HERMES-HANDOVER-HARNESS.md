@@ -170,3 +170,24 @@ Sim tests that cover the whole ladder: `node --test test/harness-*.test.js` (~5 
 - fix263 shipped: EMBED_CONCURRENCY=16 caps in-flight embeds so all 72 skill docs embed against llama.cpp :8082 (was 35/37 degraded under load). e8e7ea2e, PR #256 merged to main (994e11fd), full suite 1792/1792.
 - Deployed: icefox restarted via `launchctl kickstart -k gui/501/com.mo.icefox` (pid 5596, not crash-looping).
 - Verified live: new bot startup logs "skill docs: 72 embedded, 0 degraded to lexical search" (pre-fix old bot showed 35/37 and 0/72 degraded).
+
+## Update 2026-12-19 ~05:17 GMT (fix264: deposit surplus kept items to the nearest chest)
+- fix264 shipped: in survival, when the inventory is full of kept items (no junk) the bot
+  deposits the surplus into the nearest chest within 32 blocks instead of stalling. `isEssential`
+  (harness.js) guards gear — tools/weapons/armor/bucket/shield/flint_and_steel/obsidian/bow/arrow
+  are NEVER deposited. `depositCandidates` picks stackable/collectable kept items, releases food
+  only when food >= 15, and keeps cobblestone below BUILD_RESERVE. `actDepositChest` (actions.js)
+  uses world.getNearestBlock(bot, 'chest', 32) + skills.putInChest; the trigger fires in actCollect
+  when the inventory is full of kept items and junkBatch is empty. No chest within 32 -> NO_TARGET,
+  kept items are NOT tossed (existing behaviour preserved).
+- Files: src/harness/harness.js (isEssential, depositCandidates, depositChest fallback in
+  survivalStep, stepLabel), src/harness/actions.js (actDepositChest + ACTIONS + timeout +
+  actCollect trigger), src/harness/verify.js (depositChest verify),
+  test/fix264-inventory-full-kept-items.test.js (6 tests), notes/fix264-inventory-full-kept-items.md.
+- Full npm test: 1798/1798 (1792 pre-fix264 baseline + 6 new). PR #257 merged to main, commit a0368e4c.
+- Deployed: icefox restarted via `launchctl kickstart -k gui/501/com.mo.icefox` (new pids 79921/
+  79932; old pid exited 143). Clean boot verified: logged in, harness making decisions,
+  "skill docs: 72 embedded, 0 degraded"; no fatal errors in the boot window.
+- Note: fix264 is conditional (fires only on a full kept-item inventory + a chest in range); it
+  will not appear in a short log window unless the bot fills its inventory. Watch for chest
+  deposit lines or fewer inventory-full failures as it engages.
