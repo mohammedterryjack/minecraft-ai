@@ -520,7 +520,7 @@ export function judgeFruitless(mode, before, after) {
     return { fruitless: true, suppressed: false };
 }
 
-async function execute(mode, agent, func, timeout=-1) {
+export async function execute(mode, agent, func, timeout=-1) {
     if (agent.self_prompter.isActive())
         agent.self_prompter.stopLoop();
     let interrupted_action = agent.actions.currentActionLabel;
@@ -531,17 +531,21 @@ async function execute(mode, agent, func, timeout=-1) {
     }, { timeout });
     mode.active = false;
     console.log(`Mode ${mode.name} finished executing, code_return: ${code_return.message}`);
-    // fix261: judge the run. An interrupted run is not judged — something else took over
-    // mid-run, so its result is unknown.
-    if (!code_return.interrupted) {
-        const after = snapshotState(agent.bot);
-        const { fruitless, suppressed } = judgeFruitless(mode, before, after);
-        if (fruitless) {
-            if (suppressed) {
-                console.log(`[modes] ${mode.name} suppressed for ${NO_PROGRESS_SUPPRESS_MS / 1000}s (no progress); harness action can run`);
-            } else {
-                console.log(`[modes] ${mode.name} fruitless (no progress) ${mode.fruitlessCount}/${NO_PROGRESS_LIMIT}`);
-            }
+    // fix261: judge the run. fix265: judge interrupted runs too — the progress check
+    // (movement, bot health, target health) is measurable whether the run finished or was
+    // cut short by another mode (e.g. unstuck interrupting self_defense every ~20s).
+    // Previously interrupted runs were never judged, so a mode making no real progress
+    // (e.g. fighting an unkillable target that never takes damage while the bot stays
+    // put) never accumulated fruitlessCount, was never suppressed, and starved the
+    // harness's decided action of its turn (live 19 Dec: icefox hard-locked in abh:void,
+    // 155x "a mode took over while deciding; skipping leaveDim").
+    const after = snapshotState(agent.bot);
+    const { fruitless, suppressed } = judgeFruitless(mode, before, after);
+    if (fruitless) {
+        if (suppressed) {
+            console.log(`[modes] ${mode.name} suppressed for ${NO_PROGRESS_SUPPRESS_MS / 1000}s (no progress); harness action can run`);
+        } else {
+            console.log(`[modes] ${mode.name} fruitless (no progress) ${mode.fruitlessCount}/${NO_PROGRESS_LIMIT}`);
         }
     }
 
