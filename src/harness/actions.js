@@ -25,13 +25,17 @@ export function nearestEntity(bot, name, range = 32) {
     return best;
 }
 
-async function exploreHop(bot, mem, hop = 40) {
+export async function exploreHop(bot, mem, hop = 40, heading = null) {
     // Walk to a not-recently-visited direction on the surface (Plan4MC "Finding"; Voyager exploreUntil).
+    // With an explicit heading the hop is a straight line in that direction (fix267 relocate); without one,
+    // successive hops fan out by rotating +135° each.
     const p = bot.entity.position;
-    mem.data.explore = mem.data.explore || { dir: Math.floor(Math.random() * 8) };
-    const dir = mem.data.explore.dir;
-    mem.data.explore.dir = (dir + 3) % 8;   // rotate so successive hops fan out
-    const ang = dir * Math.PI / 4;
+    let ang = heading;
+    if (ang == null) {
+        mem.data.explore = mem.data.explore || { dir: Math.floor(Math.random() * 8) };
+        mem.data.explore.dir = (mem.data.explore.dir + 3) % 8;   // rotate so successive hops fan out
+        ang = mem.data.explore.dir * Math.PI / 4;
+    }
     const x = Math.round(p.x + Math.cos(ang) * hop), z = Math.round(p.z + Math.sin(ang) * hop);
     return skills.goToGoal(bot, new pf.goals.GoalNearXZ(x, z, 6));
 }
@@ -546,8 +550,21 @@ export async function actRelocate(bot, step, mem) {
     const from = bot.entity.position.clone();
     const dim = String(bot.game && bot.game.dimension || '').replace('minecraft:', '');
     if (dim === 'overworld' && roofCount(bot) >= 3) { await bounded(bot, skills.goToSurface(bot), 90000).catch(() => false); }
+    // fix267: travel in one consistent direction — away from the avoid point when given (dead-zone
+    // remedy), otherwise a persistent outward heading — so net displacement approaches step.dist
+    // (the old 3-hop fan-out cancelled to ~20-35% of the requested distance).
+    const p = bot.entity.position;
+    const avoid = step.avoid && step.avoid.x != null && step.avoid.z != null ? step.avoid : null;
+    let heading;
+    if (avoid && Math.hypot(p.x - avoid.x, p.z - avoid.z) >= 1) {
+        heading = Math.atan2(p.z - avoid.z, p.x - avoid.x);   // straight away from the dead zone
+    } else {
+        // No avoid point, or the bot sits on top of it (atan2(0,0) === 0 would always pick East):
+        // fall back to the persistent heading so the step still walks one consistent straight line.
+        heading = mem.data.relocateHeading == null ? (mem.data.relocateHeading = Math.random() * Math.PI * 2) : mem.data.relocateHeading;
+    }
     for (let i = 0; i < 3 && bot.entity.position.distanceTo(from) < (step.dist || 120); i++) {
-        await exploreHop(bot, mem, Math.round((step.dist || 120) / 2)).catch(() => false);
+        await exploreHop(bot, mem, Math.round((step.dist || 120) / 2), heading).catch(() => false);
         if (bot.interrupt_code) break;
     }
     return { detail: `moved ${Math.round(bot.entity.position.distanceTo(from))} blocks` };
