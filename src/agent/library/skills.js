@@ -649,11 +649,33 @@ export async function attackEntity(bot, entity, kill=true) {
     }
 }
 
-export async function defendSelf(bot, range=9) {
+// fix266: bound an awaited pathfinder goto by an absolute wall-clock deadline and by interrupt_code.
+// A pathfinder goto only rejects on goal-reached / noPath / search-timeout / goal-change — a goal that
+// is reachable but never resolves (e.g. an inverted "stay 2 blocks away" goal while a mob keeps hugging
+// the bot) hangs the await indefinitely. On deadline or interrupt the in-flight goal is replaced with
+// null, which rejects the pending goto at once (mineflayer-pathfinder lib/goto.js: goalChangedListener),
+// so no movement state is left behind.
+async function boundedGoto(bot, goal, deadline) {
+    const cancel = () => { try { bot.pathfinder.setGoal(null); } catch (e) { /* noop */ } };
+    const timeout = setTimeout(cancel, Math.max(0, deadline - Date.now()));
+    const poll = setInterval(() => { if (bot.interrupt_code) cancel(); }, 500);
+    try {
+        await bot.pathfinder.goto(goal);
+    } catch (err) {
+        // expected: NoPath / GoalChanged / PathStopped / Timeout — handled by the caller
+    } finally {
+        clearTimeout(timeout);
+        clearInterval(poll);
+    }
+}
+
+export async function defendSelf(bot, range=9, maxMs=60000) {
     /**
      * Defend yourself from all nearby hostile mobs until there are no more.
      * @param {MinecraftBot} bot, reference to the minecraft bot.
      * @param {number} range, the range to look for mobs. Defaults to 8.
+     * @param {number} maxMs, absolute wall-clock bound (ms) for the whole fight — defendSelf always
+     * returns within this (fix266). Defaults to 60000.
      * @returns {Promise<boolean>} true if the bot found any enemies and has killed them, false if no entities were found.
      * @example
      * await skills.defendSelf(bot);
@@ -664,11 +686,23 @@ export async function defendSelf(bot, range=9) {
     let enemy = world.getNearestEntityWhere(bot, entity => mc.isHostile(entity), range);
     // fix223: give up on an enemy we cannot hurt (no entityHurt for it within NO_HURT_MS of fighting it).
     const NO_HURT_MS = 12000;
+    // fix266: absolute wall-clock bound — defendSelf must always return. The previous code awaited
+    // pathfinder.goto() with no time limit (the pathfinder only rejects on goal-reached / noPath /
+    // search-timeout / goal-change), so a goal that is reachable but never resolves (e.g. an inverted
+    // "stay 2 blocks away" goal while a mob keeps hugging the bot) held the event loop for minutes
+    // (live 22 Dec: 76m / 63m / 176m / 23m stalls).
+    const deadline = Date.now() + maxMs;
     let fightingId = enemy ? enemy.id : null, lastHurt = Date.now();
     const onHurt = (e) => { if (e && e.id === fightingId) lastHurt = Date.now(); };
     if (bot.on) bot.on('entityHurt', onHurt);
     try {
     while (enemy) {
+        // fix266: an interrupt or the absolute deadline ends the mode within seconds, not after the
+        // current (previously unbounded) goto settles.
+        if (bot.interrupt_code || Date.now() >= deadline) {
+            bot.pvp.stop();
+            return false;
+        }
         if (enemy.id !== fightingId) { fightingId = enemy.id; lastHurt = Date.now(); }
         if (Date.now() - lastHurt > NO_HURT_MS) {
             bot.pvp.stop();
@@ -696,21 +730,21 @@ export async function defendSelf(bot, range=9) {
         if (bot.entity.position.distanceTo(enemy.position) >= 4 && enemy.name !== 'creeper' && enemy.name !== 'phantom') {
             try {
                 bot.pathfinder.setMovements(world.withHotAvoidance(new pf.Movements(bot), bot));
-                await bot.pathfinder.goto(new pf.goals.GoalFollow(enemy, 3.5), true);
+                await boundedGoto(bot, new pf.goals.GoalFollow(enemy, 3.5), deadline);
             } catch (err) {/* might error if entity dies, ignore */}
         }
         if (bot.entity.position.distanceTo(enemy.position) <= 2) {
             try {
                 bot.pathfinder.setMovements(world.withHotAvoidance(new pf.Movements(bot), bot));
                 let inverted_goal = new pf.goals.GoalInvert(new pf.goals.GoalFollow(enemy, 2));
-                await bot.pathfinder.goto(inverted_goal, true);
+                await boundedGoto(bot, inverted_goal, deadline);
             } catch (err) {/* might error if entity dies, ignore */}
         }
         bot.pvp.attack(enemy);
         attacked = true;
         await new Promise(resolve => setTimeout(resolve, 500));
         enemy = world.getNearestEntityWhere(bot, entity => mc.isHostile(entity), range);
-        if (bot.interrupt_code) {
+        if (bot.interrupt_code || Date.now() >= deadline) {
             bot.pvp.stop();
             return false;
         }
