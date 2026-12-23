@@ -216,3 +216,26 @@ Sim tests that cover the whole ladder: `node --test test/harness-*.test.js` (~5 
   harness's `[harness] VERIFY` lines resumed (hunt blaze, relocate, recover items). Remaining deaths
   are the KNOWN NETHER-LANDING gap (bot entered the nether via the existing portal and died on a
   fall) — a separate design question for Mo, not this fix.
+
+## Update 2026-12-22 ~21:00 GMT (fix266: bound defendSelf with an absolute wall-clock deadline + interruptable goto)
+- Live before: `self_defense` stalled the event loop unbounded — 76m, 63m, 176m, and 23m stalls on 22 Dec.
+  Root cause: `skills.defendSelf` (src/agent/library/skills.js) had no absolute time bound, and
+  `interrupt_code` was only checked AFTER an unbounded `goto` await. The goto was never cancelled and
+  the loop never re-checked the interrupt, so an interrupt (e.g. self_preservation) could not end the
+  mode within seconds.
+- fix266: added a `boundedGoto(bot, goal, deadline)` helper that races the goto against a bounded timer
+  + interrupt poll and stops the pathfinder on timeout/interrupt. `defendSelf` now takes `maxMs`
+  (default 60000) and computes `deadline = Date.now() + maxMs`; it checks
+  `bot.interrupt_code || Date.now() >= deadline` at the top and bottom of the loop so an interrupt ends
+  the mode within seconds. Both goto calls (follow-enemy + back-away) now use boundedGoto.
+- Files: src/agent/library/skills.js (boundedGoto + bounded defendSelf), test/fix266-bounded-defend-self.test.js
+  (2 tests: interrupt ends the mode within the bound when goto never resolves; unresolvable goto with no
+  interrupt returns at the absolute deadline).
+- Full npm test: 1804/1804 (0 fail; 1802 pre-fix266 baseline + 2 new). PR #259 merged to main,
+  merge commit 2a350eb1 (fix commit 70287296).
+- Deployed: icefox restarted via `launchctl kickstart -k gui/501/com.mo.icefox` (new pids 40415/40422,
+  old pids 21283/21287 exited). Clean boot verified: harness DECIDE lines resumed (reflex surface air,
+  LLM relocate 120 blocks), LLM (Qwen3.8-Flash-Next-UD-IQ4_XS) responding, event loop healthy, no crash
+  loop, no `[exit] LOUD`, no errors in the boot window.
+- Note: the bound is 60s by default and self_defense only fires while a hostile is engaged, so it will
+  not appear in the log unless the bot is in combat. Verify live when the bot fights a mob.
