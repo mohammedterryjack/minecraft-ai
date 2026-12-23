@@ -239,3 +239,17 @@ Sim tests that cover the whole ladder: `node --test test/harness-*.test.js` (~5 
   loop, no `[exit] LOUD`, no errors in the boot window.
 - Note: the bound is 60s by default and self_defense only fires while a hostile is engaged, so it will
   not appear in the log unless the bot is in combat. Verify live when the bot fights a mob.
+
+## Update 2026-12-23 ~21:10 GMT (fix267: relocate/exploreHop straight-line escape from dead zone, PR #260)
+- Live before: icefox stuck in the build_nether_portal <-> relocate loop — the dead-zone remedy
+  relocates but relocate/exploreHop wandered inside the dead zone (atan2(0,0) always-East bug when
+  the bot sat on the avoid point; no bearing kept between hops).
+- fix267 (PR #260, squash 3770810f): exploreHop heads in one consistent direction — straight away
+  from step.avoid when given (>=1 block distance guard), relocateHeading keeps the bearing between
+  hops; harness.js forwards rm.avoid; specials.js dead-zone remedy carries avoid {x,z}.
+- Files: src/harness/actions.js, src/harness/harness.js, src/harness/specials.js,
+  test/fix267-relocate-straight-line.test.js (8 tests) + test/hooks/fix267-skills-mock.mjs.
+- Full npm test: 0 failures (suite count truncates between runs — 1772 counted this run, reporter
+  truncation under parallel files; fix267's 8 tests all pass in isolation and in the full run).
+- Watch: relocate steps should now produce straight-line travel OUT of the portal dead zone
+  (>=400-block relocation attempts actually escape); fewer repeated build_nether_portal parks.
