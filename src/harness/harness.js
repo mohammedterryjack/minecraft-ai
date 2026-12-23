@@ -401,7 +401,7 @@ export class Harness {
             const rm = this._pendingRemedy; this._pendingRemedy = null;
             if (!this._remedyLast || Date.now() - this._remedyLast >= REMEDY_COOLDOWN_MS) {
                 this._remedyLast = Date.now();
-                step = { action: rm.action, target: rm.target || 'explore', dist: rm.dist };
+                step = { action: rm.action, target: rm.target || 'explore', dist: rm.dist, avoid: rm.avoid };
                 goal = { key: `remedy:${rm.action}`, item: rm.target };
                 why = `remedy after failed special: ${rm.why || rm.action}`;
                 forced = true;

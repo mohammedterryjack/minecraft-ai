@@ -97,7 +97,7 @@ export async function buildNetherPortal(bot, mem) {
     // https://minecraft.wiki/w/Portal#Mechanics) — so "somewhere else" must be far enough to
     // pick a different nether search column, not just a different overworld ledge.
     if (!site) { const dug = bot.entity.position.floored().offset(2, 0, 0);
-        if (landingBadNear(mem.data.badLandings, dug)) return { detail: 'every portal site in reach lands on a nether landing that failed the stand-area scan — walk far away (>=400 blocks) and build where the nether landing column was never tried', remedy: { action: 'relocate', target: 'explore', dist: 400, why: 'portal site in dead zone: relocate far away before retrying' } };
+        if (landingBadNear(mem.data.badLandings, dug)) return { detail: 'every portal site in reach lands on a nether landing that failed the stand-area scan — walk far away (>=400 blocks) and build where the nether landing column was never tried', remedy: { action: 'relocate', target: 'explore', dist: 400, why: 'portal site in dead zone: relocate far away before retrying', avoid: { x: bot.entity.position.x, z: bot.entity.position.z } } };
         site = { o: dug, sz: -2, dug: true };   // old behaviour: clear cells
     }
     const o = site.o, L = portalLayout(o);
