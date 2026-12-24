@@ -253,3 +253,9 @@ Sim tests that cover the whole ladder: `node --test test/harness-*.test.js` (~5 
   truncation under parallel files; fix267's 8 tests all pass in isolation and in the full run).
 - Watch: relocate steps should now produce straight-line travel OUT of the portal dead zone
   (>=400-block relocation attempts actually escape); fewer repeated build_nether_portal parks.
+- Deployed: the pre-fix instance (pid 86490, old code) crashed in exactly this loop —
+  `[exit] LOUD: Got stuck and couldn't get unstuck (code 1)` after repeated `relocate 120 blocks`
+  that moved only 3–8 blocks. launchd auto-restarted it at 2026-12-24 00:07 UTC (new pids
+  89171/89178) now running the fix267 code. Clean boot verified: logged in, spawned, no `[exit]
+  LOUD`/errors since boot. Live verify: relocate now moves 41/152/166 blocks (previously 3–8 -> crash)
+  and the dead-zone loop no longer recurs.
