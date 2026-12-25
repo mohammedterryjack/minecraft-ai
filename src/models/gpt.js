@@ -37,6 +37,17 @@ export class GPT {
 
         config.apiKey = getKey('OPENAI_API_KEY');
 
+        // Custom LAN endpoints (Dell :8090, Bonsai :8081) inherit the SDK defaults of a
+        // 10-minute timeout and 2 retries. decide() races at 30 s and never sees a throw,
+        // so FailoverModel never switches and overlapping hung requests pile up
+        // (live 24 Dec: 131 double-model timeouts). Bound custom URLs so a hang becomes
+        // APIConnectionTimeoutError in time for failover to finish inside the decision wait.
+        const timeoutS = params && Number(params.timeout_s);
+        if (Number.isFinite(timeoutS) && timeoutS > 0) config.timeout = timeoutS * 1000;
+        else if (url) config.timeout = 12000;
+        if (params && Number.isInteger(params.maxRetries) && params.maxRetries >= 0) config.maxRetries = params.maxRetries;
+        else if (url) config.maxRetries = 0;
+
         this.openai = new OpenAIApi(config);
     }
 
@@ -66,6 +77,8 @@ export class GPT {
                     ...(stop === undefined ? {} : { stop }),
                     ...(this.params || {})
                 };
+                delete pack.timeout_s;
+                delete pack.maxRetries;
                 if (model.includes('o1') || model.includes('o3') || model.includes('5')) {
                     delete pack.stop;
                 }

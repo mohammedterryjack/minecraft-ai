@@ -686,7 +686,9 @@ export async function defendSelf(bot, range=9, maxMs=60000) {
     let attacked = false;
     let enemy = world.getNearestEntityWhere(bot, entity => mc.isHostile(entity), range);
     // fix223: give up on an enemy we cannot hurt (no entityHurt for it within NO_HURT_MS of fighting it).
-    const NO_HURT_MS = 12000;
+    // 12 s was long enough for a high-damage invulnerable attacker to kill the bot; 4 s is enough
+    // to see whether our swings register.
+    const NO_HURT_MS = 4000;
     // fix266: absolute wall-clock bound — defendSelf must always return. The previous code awaited
     // pathfinder.goto() with no time limit (the pathfinder only rejects on goal-reached / noPath /
     // search-timeout / goal-change), so a goal that is reachable but never resolves (e.g. an inverted
@@ -721,7 +723,7 @@ export async function defendSelf(bot, range=9, maxMs=60000) {
         // only exited on enemy death or interrupt. Same "dying" rule as self_preservation
         // (modes.js): recent damage and (health < 5 or the last hit could finish us) ->
         // stop attacking and retreat instead of swinging.
-        if (Date.now() - bot.lastDamageTime < 3000 && (bot.health < 5 || bot.lastDamageTaken >= bot.health)) {
+        if (mc.shouldDisengage(bot)) {
             bot.pvp.stop();
             log(bot, `Disengaged from ${enemy.name}: health ${bot.health}, last hit ${bot.lastDamageTaken} — retreating instead of fighting.`);
             await moveAway(bot, 20);
@@ -2942,7 +2944,9 @@ export async function avoidEnemies(bot, distance=16) {
      * @example
      * await skills.avoidEnemies(bot, 8);
      **/
-    bot.modes.pause('self_preservation'); // prevents damage-on-low-health from interrupting the bot
+    // Do not pause self_preservation: lava/fire/drown reflexes must still interrupt a retreat.
+    // Do not swing when the enemy closes in — retreat means flee (live 24 Dec: Red Figure
+    // deaths while "avoiding" turned into melee).
     let enemy = world.getNearestEntityWhere(bot, entity => mc.isHostile(entity), distance);
     while (enemy) {
         const follow = new pf.goals.GoalFollow(enemy, distance+1); // move a little further away
@@ -2953,9 +2957,6 @@ export async function avoidEnemies(bot, distance=16) {
         enemy = world.getNearestEntityWhere(bot, entity => mc.isHostile(entity), distance);
         if (bot.interrupt_code) {
             break;
-        }
-        if (enemy && bot.entity.position.distanceTo(enemy.position) < 3) {
-            await attackEntity(bot, enemy, false);
         }
     }
     bot.pathfinder.stop();

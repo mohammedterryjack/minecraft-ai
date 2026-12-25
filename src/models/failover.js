@@ -138,12 +138,19 @@ function bothFailed(primary, failover, primaryErr, failoverErr) {
     return err;
 }
 
-// One wrapper for every model createModel builds. Recovery probes the primary
-// on the next call: there is no cooldown constant. A successful primary call
-// is the recovery. A connection failure stays on the failover. Any other
-// primary error propagates and does not call the failover.
+// After a primary connection failure, stay on the failover for this long before
+// probing the primary again. Probing a hung primary on EVERY call (the old
+// "next call recovers" rule) made each decision wait out the primary timeout
+// and then the failover timeout (live 24 Dec: 131 double-model timeouts).
+export const PRIMARY_COOLDOWN_MS = 60000;
+
+// One wrapper for every model createModel builds. After a connection failure the
+// circuit stays open (use the failover, do not probe) until PRIMARY_COOLDOWN_MS
+// elapses. Then the next call probes the primary: success recovers, another
+// connection failure re-opens the circuit. Any other primary error propagates
+// and does not call the failover.
 export class FailoverModel {
-    constructor(primary, failover) {
+    constructor(primary, failover, cooldownMs = PRIMARY_COOLDOWN_MS) {
         if (primary === undefined || primary === null) throw new Error('[failover] primary model is missing');
         if (failover === undefined || failover === null) throw new Error('[failover] failover model is missing');
         describe(primary);
@@ -154,6 +161,8 @@ export class FailoverModel {
         this.url = primary.url;
         this.params = primary.params;
         this.onFailover = false;
+        this.cooldownMs = cooldownMs;
+        this.cooldownUntil = 0;
     }
 
     sendRequest(...args) {
@@ -174,17 +183,28 @@ export class FailoverModel {
         return await fn.apply(model, args);
     }
 
+    _openCircuit() {
+        this.onFailover = true;
+        this.cooldownUntil = Date.now() + this.cooldownMs;
+    }
+
     async _dispatch(method, args) {
         if (this.onFailover) {
+            if (Date.now() < this.cooldownUntil) {
+                console.error(`${FAILOVER_LOG} primary cooldown active; staying on ${describe(this.failover)}`);
+                return await this._invoke(this.failover, method, args);
+            }
             let probeErr;
             try {
                 const result = await this._invoke(this.primary, method, args);
                 this.onFailover = false;
+                this.cooldownUntil = 0;
                 console.error(`${FAILOVER_LOG} primary recovered ${describe(this.primary)}`);
                 return result;
             } catch (err) {
                 if (!isConnectionError(err)) throw err;
                 probeErr = err;
+                this._openCircuit();
                 console.error(`${FAILOVER_LOG} ${describe(this.primary)} still unreachable (${requireConnectionCode(err)}); staying on ${describe(this.failover)}`);
             }
             try {
@@ -199,7 +219,7 @@ export class FailoverModel {
             if (!isConnectionError(err)) throw err;
             const code = requireConnectionCode(err);
             console.error(`${FAILOVER_LOG} switching ${describe(this.primary)} -> ${describe(this.failover)} after ${code}`);
-            this.onFailover = true;
+            this._openCircuit();
             try {
                 return await this._invoke(this.failover, method, args);
             } catch (failoverErr) {

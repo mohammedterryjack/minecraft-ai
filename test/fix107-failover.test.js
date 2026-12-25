@@ -297,6 +297,7 @@ describe('fix107: the factory wrapper fails over only on connection errors', () 
         assert.equal(first.result, 'from-failover');
         assert.equal(model.onFailover, true);
         down = false;
+        model.cooldownUntil = 0; // circuit half-open: probe primary
         const second = await capture(() => model.sendRequest([], 'sys'));
         assert.equal(second.result, 'from-primary');
         assert.equal(model.onFailover, false);
@@ -320,12 +321,14 @@ describe('fix107: the factory wrapper fails over only on connection errors', () 
         const failover = fake('failover-model', 'http://failover.example', () => 'standby');
         const model = new FailoverModel(primary, failover);
         await capture(() => model.sendRequest([], 'sys'));
+        model.cooldownUntil = 0;
         const still = await capture(() => model.sendRequest([], 'sys'));
         assert.equal(still.result, 'standby');
         assert.equal(model.onFailover, true);
         assert.equal(still.lines.some((line) => line.includes('still unreachable (EHOSTUNREACH)')), true, still.lines.join('\n'));
         assert.equal(switched(still.lines).length, 0);
         mode = 'bad';
+        model.cooldownUntil = 0;
         const bad = await capture(() => model.sendRequest([], 'sys'));
         assert.equal(bad.error.message, 'invalid JSON');
         assert.equal(failover.calls, 2);
@@ -494,6 +497,7 @@ describe('fix107: failover is only the spec the profile declares', () => {
             assert.equal(switched(first.lines).length, 1, first.lines.join('\n'));
             assert.equal(first.lines.some((line) => line.includes('after ECONNRESET') || line.includes('after APIConnectionError') || line.includes('after socket hang up')), true, first.lines.join('\n'));
             primaryUp = true;
+            model.cooldownUntil = 0; // circuit half-open so the recovery probe can run
             const second = await capture(() => model.sendRequest([{ role: 'user', content: 'propose' }], 'return json', { kind: 'curriculum' }));
             assert.equal(second.result, '{"from":"primary"}', second.error && second.error.stack);
             assert.equal(second.lines.some((line) => line.startsWith('!!! [failover] primary recovered ')), true, second.lines.join('\n'));

@@ -39,6 +39,65 @@ export async function escapeLava(bot, target) {
     return !inLava();
 }
 
+const HOT_CELL = /^(lava|fire|soul_fire)$/;
+
+function cellIsHot(block) {
+    return !!(block && HOT_CELL.test(block.name));
+}
+
+// Place water at the feet by using the bucket on the block below (the bot's own cell
+// cannot be targeted — fix134). Nether water evaporates, so this is Overworld/End only.
+export async function douseWithWater(bot) {
+    if (!mc.waterWorksHere(bot)) return false;
+    const item = bot.inventory && bot.inventory.findInventoryItem && bot.inventory.findInventoryItem('water_bucket');
+    if (!item) return false;
+    const below = bot.blockAt(bot.entity.position.offset(0, -1, 0));
+    if (!below || !below.position) return false;
+    try {
+        if (bot.equip) await bot.equip(item, 'hand');
+        if (bot.lookAt) await bot.lookAt(below.position.offset(0.5, 1, 0.5), true);
+        if (bot.activateItem) await bot.activateItem();
+        await new Promise(r => setTimeout(r, 250));
+        const empty = bot.inventory.findInventoryItem && bot.inventory.findInventoryItem('bucket');
+        if (empty && bot.equip && bot.activateItem) {
+            await bot.equip(empty, 'hand');
+            const water = bot.blockAt(bot.entity.position);
+            if (water && water.name === 'water' && bot.lookAt) await bot.lookAt(water.position.offset(0.5, 0.5, 0.5), true);
+            await bot.activateItem();
+        }
+        return true;
+    } catch (e) {
+        return false;
+    }
+}
+
+// Emergency water MLG: look straight down and empty the bucket before landing.
+export async function mlgWater(bot) {
+    if (!mc.waterWorksHere(bot)) return false;
+    const item = bot.inventory && bot.inventory.findInventoryItem && bot.inventory.findInventoryItem('water_bucket');
+    if (!item) return false;
+    try {
+        if (bot.equip) await bot.equip(item, 'hand');
+        if (bot.look) await bot.look(bot.entity.yaw || 0, -1.5, true);
+        if (bot.activateItem) await bot.activateItem();
+        return true;
+    } catch (e) {
+        return false;
+    }
+}
+
+function fallingHard(bot, fallStartY) {
+    const e = bot.entity;
+    if (!e || e.onGround) return false;
+    const vy = e.velocity && typeof e.velocity.y === 'number' ? e.velocity.y : 0;
+    const dropped = typeof fallStartY === 'number' ? fallStartY - e.position.y : 0;
+    // Fall damage starts at 4 blocks. A normal jump never drops that far, so MLG
+    // must not fire on every hop (that would empty the water bucket constantly).
+    return dropped >= 4 && vy < -0.5;
+}
+
+const SUFFOCATE_SKIP = /leaves|glass|_slab|_stairs|fence|_wall|pane|carpet|torch|button|pressure_plate|sign|banner|sapling|flower|mushroom/;
+
 // fix120: when to fight for air. bot.oxygenLevel is the air supply in breath units, max 20
 // (mineflayer breath.js: Math.round(air / 15)); the game spends it over 300 ticks (~15 s) and
 // deals drowning damage at 0 (minecraft.wiki/w/Drowning#Air_supplies). It is undefined until the
@@ -102,6 +161,7 @@ const modes_list = [
         active: false,
         lastSafe: null, // fix243: filled by update(); null until a safe stand is recorded
         lastSafeDim: null, // fix243: dimension of lastSafe — a safe cell is only a destination in its own dimension
+        fallStartY: null,
         fall_blocks: ['sand', 'gravel', 'concrete_powder'], // includes matching substrings like 'sandstone' and 'red_sand'
         update: async function (agent) {
             const bot = agent.bot;
@@ -120,6 +180,8 @@ const modes_list = [
                 this.lastSafe = bot.entity.position.clone();
                 this.lastSafeDim = bot.game && bot.game.dimension;
             }
+            if (bot.entity.onGround) this.fallStartY = bot.entity.position.y;
+            else if (this.fallStartY == null) this.fallStartY = bot.entity.position.y;
             if (cellsKnown && submergedHead(blockAbove)) {
                 // fix120: emergency surfacing. The old assist below only helped when no path was
                 // running, so a pathfinder route across open water stayed submerged and drowned the
@@ -160,8 +222,18 @@ const modes_list = [
                     await skills.moveAway(bot, 2);
                 });
             }
-            else if (cellsKnown && (block.name === 'lava' || block.name === 'fire' ||
-                blockAbove.name === 'lava' || blockAbove.name === 'fire')) {
+            else if (cellsKnown && blockAbove.boundingBox === 'block' && blockAbove.name !== 'air' && !SUFFOCATE_SKIP.test(blockAbove.name)) {
+                // Suffocation: head inside a solid cell (gravel already handled above). Dig out
+                // or step away; standing still drains health (2 suffocation deaths on 24 Dec).
+                execute(this, agent, async () => {
+                    try { if (bot.dig && blockAbove.diggable !== false) await bot.dig(blockAbove); } catch (e) { /* move away still runs */ }
+                    await skills.moveAway(bot, 2);
+                });
+            }
+            else if (fallingHard(bot, this.fallStartY)) {
+                execute(this, agent, async () => { await mlgWater(bot); });
+            }
+            else if ((cellsKnown && (cellIsHot(block) || cellIsHot(blockAbove))) || mc.isBurning(bot)) {
                 say(agent, 'I\'m on fire!');
                 // fix243 (live icefox2000, 4 Dec, nether — ≥3 lava deaths, health drained 15→0 each time):
                 // with a water bucket held this branch used to place water into the cell the bot itself
@@ -174,13 +246,22 @@ const modes_list = [
                 // can. So burn in lava now always flees: escapeLava toward lastSafe when one is known ON THIS
                 // DIMENSION (a cross-dim lastSafe points to a meaningless way), else up-and-forward; fire
                 // without lava flees to the nearest water or moveAway(5).
-                if (block.name === 'lava' || blockAbove.name === 'lava') {
+                // After leaving lava the bot can still be on fire on solid ground — douse then.
+                const inLava = cellsKnown && (block.name === 'lava' || blockAbove.name === 'lava');
+                if (inLava) {
                     const sameDim = this.lastSafeDim === (bot.game && bot.game.dimension);
                     const target = sameDim ? this.lastSafe : null;
-                    execute(this, agent, async () => { await escapeLava(bot, target); });
+                    execute(this, agent, async () => {
+                        await escapeLava(bot, target);
+                        if (mc.isBurning(bot)) await douseWithWater(bot);
+                    });
                 }
                 else {
                     execute(this, agent, async () => {
+                        if (await douseWithWater(bot)) {
+                            say(agent, 'Doused the fire with a water bucket.');
+                            return;
+                        }
                         let nearestWater = world.getNearestBlock(bot, 'water', 20);
                         if (nearestWater) {
                             const pos = nearestWater.position;
@@ -192,7 +273,7 @@ const modes_list = [
                     });
                 }
             }
-            else if (Date.now() - bot.lastDamageTime < 3000 && (bot.health < 5 || bot.lastDamageTaken >= bot.health)) {
+            else if (mc.shouldDisengage(bot)) {
                 say(agent, 'I\'m dying!');
                 execute(this, agent, async () => {
                     await skills.moveAway(bot, 20);
@@ -320,18 +401,29 @@ const modes_list = [
             // (Magma Cubes on lava, the invulnerable disguised "Figures"), flee (moveAway 20) instead of
             // chasing with a shielded/off-hand-less bot — the fight-then-flee handoff was exactly where
             // run 611 died (health 3->0 while a mode handoff waited on defendSelf).
-            if (bot.lastDamageTime && Date.now() - bot.lastDamageTime < 3000 && (bot.health < 5 || bot.lastDamageTaken >= bot.health)) {
+            if (mc.shouldDisengage(bot)) {
                 say(agent, 'Too strong for me right now — running.');
                 execute(this, agent, async () => {
                     await skills.moveAway(bot, 20);
                 });
                 return;
             }
-            const enemy = world.getNearestEntityWhere(agent.bot, entity => mc.isHostile(entity), 8);
-            if (enemy && await world.isClearPath(agent.bot, enemy)) {
+            const enemy = world.getNearestEntityWhere(agent.bot, entity => mc.isHostile(entity), 12);
+            if (!enemy) return;
+            // High-damage / custom threats: if we are already hurt, flee instead of closing
+            // to melee. Clear-path is not required to run — waiting on A* while a Figure
+            // hits is how the 24 Dec deaths happened.
+            if (bot.health <= 10 && bot.lastDamageTime && Date.now() - bot.lastDamageTime < 4000) {
+                say(agent, `Too dangerous to fight ${enemy.name} — running.`);
+                execute(this, agent, async () => {
+                    await skills.moveAway(bot, 20);
+                });
+                return;
+            }
+            if (await world.isClearPath(agent.bot, enemy)) {
                 say(agent, `Fighting ${enemy.name}!`);
                 execute(this, agent, async () => {
-                    await skills.defendSelf(agent.bot, 8);
+                    await skills.defendSelf(agent.bot, 12);
                 });
             }
         }
@@ -493,7 +585,7 @@ export const NO_PROGRESS_SUPPRESS_MS = 60000; // suppression duration (~60 s)
 export function snapshotState(bot) {
     let targetHealth = null;
     if (typeof bot.nearestEntity === 'function') {
-        const target = world.getNearestEntityWhere(bot, entity => mc.isHostile(entity), 8);
+        const target = world.getNearestEntityWhere(bot, entity => mc.isHostile(entity), 12);
         if (target) targetHealth = target.health;
     }
     return {
@@ -680,6 +772,15 @@ class ModeController {
                 mode.on = json[mode.name];
             }
         }
+    }
+}
+
+export function resetModeRuntime() {
+    for (const mode of modes_list) {
+        mode.fruitlessCount = 0;
+        mode.suppressedUntil = 0;
+        mode.active = false;
+        if ('fallStartY' in mode) mode.fallStartY = null;
     }
 }
 
