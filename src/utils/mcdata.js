@@ -309,13 +309,51 @@ export function isIgnoredEnemy(entity) {
     if (Date.now() > until) { IGNORED_ENEMIES.delete(entity.id); return false; }
     return true;
 }
+// Passive type=mob / type=living entities that must never trigger combat or retreat.
+const PASSIVE_NAMES = new Set(['iron_golem', 'snow_golem', 'allay', 'copper_golem', 'armor_stand']);
+
 export function isHostile(mob) {
     if (isIgnoredEnemy(mob)) return false;
     if (isDatapackHostile(mob)) return true;
     if (!mob || !mob.name) return false;
+    if (PASSIVE_NAMES.has(mob.name)) return false;
     // ViaVersion shows 1.21.4+ creakings as wardens named vb.entity.creaking; hitting can't kill them
     if (JSON.stringify(mob.metadata?.[2] ?? '').includes('vb.entity.creaking')) return false;
-    return  (mob.type === 'mob' || mob.type === 'hostile') && mob.name !== 'iron_golem' && mob.name !== 'snow_golem';
+    // type=living covers 26.x mannequins; name=unknown covers ViaProxy/custom datapack entities
+    // whose registry entry did not decode (live 24 Dec: high-damage custom attackers).
+    if (mob.name === 'unknown' || mob.type === 'living') return true;
+    return (mob.type === 'mob' || mob.type === 'hostile');
+}
+
+// Recent damage that we cannot afford to keep taking. A high-damage hit (custom datapack
+// attackers, magma cubes, piglin brutes) can kill in two swings even above the old
+// "health < 5" line: flee when the last hit could finish us OR when remaining health
+// cannot absorb two more hits of the same size.
+export function shouldDisengage(bot) {
+    if (!bot || !bot.lastDamageTime) return false;
+    if (Date.now() - bot.lastDamageTime >= 3000) return false;
+    const hp = Number(bot.health);
+    const hit = Number(bot.lastDamageTaken) || 0;
+    if (!Number.isFinite(hp)) return false;
+    if (hp < 5 || hit >= hp) return true;
+    if (hit > 0 && hp <= hit * 2) return true;
+    return false;
+}
+
+// Entity is on fire: mineflayer sets entity.onFire, and shared_flags bit 0 is the vanilla
+// on-fire flag (minecraft.wiki/w/Java_Edition_protocol/Entity_metadata#Entity). Standing
+// on stone after leaving lava still burns; the old reflex only looked at lava/fire cells.
+export function isBurning(bot) {
+    const e = bot && bot.entity;
+    if (!e) return false;
+    if (e.onFire === true) return true;
+    const flags = e.metadata == null ? undefined : e.metadata[0];
+    return typeof flags === 'number' && (flags & 0x01) !== 0;
+}
+
+export function waterWorksHere(bot) {
+    const dim = String((bot && bot.game && bot.game.dimension) || '');
+    return !dim.includes('nether');
 }
 
 // blocks that don't work with collectBlock, need to be manually collected

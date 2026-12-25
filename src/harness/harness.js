@@ -18,6 +18,7 @@ import { buildOptions, decide, NO_EFFECT_MS } from './decide.js';
 import { setPortalSite, framePlaced } from './specials.js';
 import settings from '../agent/settings.js';
 import { scanNearby } from './perception.js';
+import * as mc from '../utils/mcdata.js';
 import { buildNetherPortal, usePortal, locateStronghold, activateEndPortal, fightDragon, SPECIAL_DONE } from './specials.js';
 
 // Route between dimensions; null if there is no way from here (the end has no exit until the dragon dies).
@@ -72,7 +73,9 @@ const FOOD_ANIMALS = ['cow', 'pig', 'sheep', 'chicken', 'rabbit', 'mooshroom'];
 const FOOD_OF = { cow: 'beef', pig: 'porkchop', sheep: 'mutton', chicken: 'chicken', rabbit: 'rabbit', mooshroom: 'beef' };
 const FOOD_GOALS = ['sweet_berries', 'apple', 'carrot', 'potato', 'baked_potato', 'beetroot', 'melon_slice', 'dried_kelp', 'cooked_beef', 'cooked_porkchop', 'cooked_mutton', 'cooked_chicken', 'beef', 'porkchop', 'mutton', 'chicken', 'bread', 'cooked_cod', 'cooked_salmon', 'rotten_flesh'];
 const REMEMBER = /(_log|_ore|crafting_table|furnace|chest|_bed|obsidian|lava|water|sand|gravel|clay|end_portal_frame|nether_portal|nether_bricks|soul_sand)$/;
-const HOSTILE = /^(zombie|husk|drowned|skeleton|stray|spider|cave_spider|creeper|witch|pillager|vindicator|slime|phantom|enderman_angry|bogged|breeze)$/;
+// Hostile detection uses mc.isHostile (vanilla + datapack + unknown living), not a
+// vanilla-name regex. Live 24 Dec: 30 mob deaths, mostly "Red Figure", which the
+// regex never matched so retreat never fired.
 
 function rotateLog(fp, max, keep) {
     try {
@@ -326,8 +329,8 @@ export class Harness {
         // Breath: head under water and air running down -> get out of the water before anything else (drowning was the
         // most common death on 3-4 Dec; the old reflex only fires at half air and harness steps could cut it).
         if (state.headInWater && state.oxygen < 18) return { step: { action: 'surface', target: 'air' }, why: `under water, air ${state.oxygen}/20` };
-        const hostile = Object.values(bot.entities).find(e => e && e.name && HOSTILE.test(e.name) && e.position && e.position.distanceTo(bot.entity.position) < 8);
-        if (state.health <= 6 && hostile) return { step: { action: 'retreat', target: hostile.name }, why: `health ${state.health}, ${hostile.name} near` };
+        const hostile = Object.values(bot.entities).find(e => e && mc.isHostile(e) && e.position && e.position.distanceTo(bot.entity.position) < 12);
+        if (hostile && (state.health <= 10 || mc.shouldDisengage(bot))) return { step: { action: 'retreat', target: hostile.name || 'hostile' }, why: `health ${state.health}, ${hostile.name || 'hostile'} near` };
         // Health only regenerates with food >= 18: when hurt, top up food so health comes back (live 01:35: health 4,
         // food 15-16 for minutes, then died on a long trek).
         if (state.health <= 12 && state.food < 18) {

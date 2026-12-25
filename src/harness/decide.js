@@ -16,7 +16,10 @@ export const LLM_TIMEOUT_MS = 30000;
 // While the endpoint is degraded (DEGRADE_AFTER timeouts in a row) each decision waits only this
 // long for a probe reply; a reply under the probe wait clears the latch (Mo, 11 Dec: fail fast,
 // do not burn 120 s/step). No failover routing here — that is failover.js/fail107 territory.
-export const LLM_PROBE_MS = 5000;
+// Probe wait must cover a bounded custom-URL timeout (12 s) plus a failover reply.
+// 5 s was shorter than the client timeout, so a degraded latch made every decision
+// fall back even when the failover model was healthy.
+export const LLM_PROBE_MS = 16000;
 export const DEGRADE_AFTER = 2;
 export const MAX_OPTIONS = 16;
 // fix260: a step verified NO_EFFECT (no observable change — e.g. eat cancelled mid-interrupt) is hidden from the

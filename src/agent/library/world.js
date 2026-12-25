@@ -32,6 +32,9 @@ export function withHotAvoidance(m, bot) {
     m.updateLavaAvoidance = () => {
         for (const id of hotIds) m.blocksToAvoid.add(id);
     };
+    // Fall damage starts at 4 blocks (minecraft.wiki/w/Damage#Fall_damage). Default
+    // maxDropDown is 4, so every planned drop costs HP; 12 fall deaths on 24 Dec.
+    if (typeof m.maxDropDown === 'number' && m.maxDropDown > 3) m.maxDropDown = 3;
     return m;
 }
 
