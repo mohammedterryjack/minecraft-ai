@@ -966,9 +966,9 @@ export function interruptible(bot, fn, { poll = 200, grace = GRACE_MS } = {}) {
             if (!since) {
                 since = Date.now();
                 try { bot.pathfinder && bot.pathfinder.stop(); } catch (e) {}
-                const escapeDig = !!(bot._escapeDigging || bot._surfaceRecovery)
-                    && !(bot.entity && (bot.entity.isInLava || bot.entity.onFire));
-                if (!escapeDig) { try { bot.stopDigging && bot.stopDigging(); } catch (e) {} }
+                // fix277: always stop the dig on interrupt/death. Skipping stopDigging
+                // during surface recovery left bot.dig() pending past the 10 s stop kill.
+                try { bot.stopDigging && bot.stopDigging(); } catch (e) {}
                 try { bot.clearControlStates && bot.clearControlStates(); } catch (e) {}
             } else if (Date.now() - since >= grace) {
                 work.catch(() => {});

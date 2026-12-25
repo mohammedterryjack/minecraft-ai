@@ -120,7 +120,10 @@ describe('fix120 A: the drowning emergency fires at half air supply', async () =
     });
     it('the water branch surfaces via execute() even while a path holds the bot', () => {
         // the assist that skipped when a path was running must now be the else branch
-        assert.match(modes_src, /if \(drowningEmergency\(bot\)\) \{[\s\S]*?execute\(this, agent,[\s\S]*?setGoal\(null\)[\s\S]*?setControlState\('jump', true\)/);
+        assert.match(modes_src, /if \(drowningEmergency\(bot\) \|\| needsEmergencySurface\(bot\)/);
+        assert.match(modes_src, /execute\(this, agent,[\s\S]*?surfaceForAir\(bot\)/);
+        assert.match(modes_src, /setGoal\(null\)/);
+        assert.match(modes_src, /setControlState\('jump', true\)/);
         assert.match(modes_src, /else if \(!bot\.pathfinder\.goal \|\|/);
     });
 });

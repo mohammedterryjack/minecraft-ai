@@ -2,6 +2,10 @@ import * as skills from './library/skills.js';
 import * as world from './library/world.js';
 import * as mc from '../utils/mcdata.js';
 import { blockHoldsBreath, headUnderwaterNow, inLavaOrFire } from '../utils/breath.js';
+import {
+    abortBotMotion, botAborted, interruptibleDig, interruptibleSleep, interruptibleWaitTicks,
+    raceAbort, SELF_PRESERVATION_MAX_MS, SURFACE_STALL_MS,
+} from '../utils/interrupt_guard.js';
 import settings from './settings.js'
 import convoManager from './conversation.js';
 
@@ -80,15 +84,16 @@ export async function climbTowardLedge(bot, target, ms = CLIMB_BURST_MS) {
     if (bot.pathfinder && typeof bot.pathfinder.setGoal === 'function') bot.pathfinder.setGoal(null);
     const end = Date.now() + ms;
     try {
-        while (Date.now() < end && bot.health > 0 && stillEscapingHazard(bot) && !bot.interrupt_code) {
+        while (Date.now() < end && bot.health > 0 && stillEscapingHazard(bot) && !botAborted(bot)) {
             if (target && typeof bot.lookAt === 'function') {
                 const aim = typeof target.offset === 'function' ? target.offset(0, 1.6, 0) : target;
-                try { await bot.lookAt(aim, true); } catch (e) { /* keep swimming */ }
+                try { await raceAbort(bot, bot.lookAt(aim, true)); } catch (e) { /* keep swimming */ }
             }
+            if (botAborted(bot)) break;
             bot.setControlState('forward', true);
             bot.setControlState('sprint', true);
             bot.setControlState('jump', true);
-            await new Promise(r => setTimeout(r, 100));
+            await interruptibleSleep(bot, 100);
         }
     } finally {
         bot.setControlState('forward', false);
@@ -125,7 +130,11 @@ export async function placeEscapeBlock(bot) {
     const below = bot.blockAt(p.offset(0, -1, 0));
     if (below && below.boundingBox === 'block' && typeof bot.setControlState === 'function') {
         bot.setControlState('jump', true);
-        await new Promise(r => setTimeout(r, 250));
+        await interruptibleSleep(bot, 250);
+        if (botAborted(bot)) {
+            bot.setControlState('jump', false);
+            return false;
+        }
         const placed = await tryPlace(p.x, p.y, p.z, 'bottom');
         bot.setControlState('jump', false);
         if (placed) return true;
@@ -156,7 +165,8 @@ export async function digEscapeExit(bot) {
             try {
                 // Direct dig: emergency escape cannot wait on pathfinder/equip (lava kills in seconds).
                 if (typeof bot.dig === 'function') {
-                    await bot.dig(block);
+                    if (botAborted(bot)) return false;
+                    await interruptibleDig(bot, block, true);
                     return true;
                 }
                 if (typeof skills.breakBlockAt === 'function') {
@@ -169,7 +179,7 @@ export async function digEscapeExit(bot) {
 }
 
 async function tryPathToLedge(bot, cell) {
-    if (!cell || !canPathfind(bot)) return false;
+    if (!cell || !canPathfind(bot) || botAborted(bot)) return false;
     try {
         const ok = await skills.goToPosition(bot, cell.x, cell.y, cell.z, 0);
         if (ok && !stillEscapingHazard(bot)) return true;
@@ -182,19 +192,23 @@ async function tryPathToLedge(bot, cell) {
 }
 
 async function physicalHazardEscape(bot, lastSafe, lastSafeDim) {
+    if (botAborted(bot)) return false;
     const ledge = nextEscapeLedge(bot, lastSafe, lastSafeDim);
     if (await climbTowardLedge(bot, ledge, CLIMB_BURST_MS)) return true;
     // Cycle remaining ledges with short climb bursts instead of retrying one cell.
     for (const cell of listDrySafeCells(bot, 12).slice(0, 3)) {
+        if (botAborted(bot)) return false;
         if (ledge && escapeCellKey(cell) === escapeCellKey(ledge)) continue;
         if (await climbTowardLedge(bot, cell, CLIMB_BURST_MS)) return true;
     }
     if (!stillEscapingHazard(bot)) return true;
+    if (botAborted(bot)) return false;
     if (await placeEscapeBlock(bot)) {
         const after = nextEscapeLedge(bot, lastSafe, lastSafeDim);
         if (await climbTowardLedge(bot, after, CLIMB_BURST_MS)) return true;
     }
     if (!stillEscapingHazard(bot)) return true;
+    if (botAborted(bot)) return false;
     if (await digEscapeExit(bot)) {
         const after = nextEscapeLedge(bot, lastSafe, lastSafeDim);
         if (await climbTowardLedge(bot, after, CLIMB_BURST_MS)) return true;
@@ -210,23 +224,28 @@ export async function escapeLava(bot, target) {
     const inLava = () => botInLava(bot);
     const end = Date.now() + 4000;
     try {
-        while (Date.now() < end && bot.health > 0 && inLava()) {
+        while (Date.now() < end && bot.health > 0 && inLava() && !botAborted(bot)) {
             if (target && typeof bot.lookAt === 'function') {
                 const look = typeof target.offset === 'function' ? target.offset(0, 1.6, 0) : target;
-                try { await bot.lookAt(look, true); } catch (e) { /* keep swimming */ }
+                try { await raceAbort(bot, bot.lookAt(look, true)); } catch (e) { /* keep swimming */ }
             }
+            if (botAborted(bot)) break;
             bot.setControlState('forward', true);
             bot.setControlState('sprint', true);
             bot.setControlState('jump', true);
-            await new Promise(r => setTimeout(r, 100));
+            await interruptibleSleep(bot, 100);
         }
     } finally {
         bot.setControlState('forward', false); bot.setControlState('sprint', false); bot.setControlState('jump', false);
     }
     // Pathfinder often returns noPath from inside lava even when a ledge is one jump away.
+    if (botAborted(bot)) {
+        abortBotMotion(bot);
+        return !inLava();
+    }
     if (inLava()) await physicalHazardEscape(bot, target, bot.game && bot.game.dimension);
     const dest = target || nextEscapeLedge(bot, target, bot.game && bot.game.dimension);
-    if (dest && bot.entity.position.distanceTo(dest) > 1.5 && !inLava()) {
+    if (!botAborted(bot) && dest && bot.entity.position.distanceTo(dest) > 1.5 && !inLava()) {
         try { await skills.goToPosition(bot, dest.x, dest.y, dest.z, 0); } catch {}
     }
     if (!inLava()) resetUnreachableEscapeCells();
@@ -315,6 +334,7 @@ export function nearestDrySafeCell(bot, r = 12) {
 export async function escapeBurnHazard(bot, lastSafe, lastSafeDim) {
     const candidates = listDrySafeCells(bot, 12);
     for (const dry of candidates.slice(0, 6)) {
+        if (botAborted(bot)) return false;
         if (await tryPathToLedge(bot, dry)) {
             resetUnreachableEscapeCells();
             return true;
@@ -337,13 +357,16 @@ export async function escapeBurnHazard(bot, lastSafe, lastSafeDim) {
             return true;
         }
     }
-    try { await skills.moveAway(bot, 8); } catch (e) { /* report via return */ }
+    if (!botAborted(bot)) {
+        try { await skills.moveAway(bot, 8); } catch (e) { /* report via return */ }
+    }
     const safe = onDryNonBurningGround(bot);
     if (safe) resetUnreachableEscapeCells();
     return safe;
 }
 
 export async function seekNearbyWater(bot, range = WATER_SEEK_RANGE) {
+    if (botAborted(bot)) return false;
     const water = nearestWater(bot, range);
     if (!water || !water.position) return false;
     const pos = water.position;
@@ -352,6 +375,49 @@ export async function seekNearbyWater(bot, range = WATER_SEEK_RANGE) {
     } catch (e) {
         return false;
     }
+}
+
+// True when a running self_preservation action must surface instead of retreating.
+export function underwaterNeedsAir(bot) {
+    if (!bot || inLavaOrFire(bot)) return false;
+    return headUnderwaterNow(bot) || !!(bot.entity && bot.entity.isInWater && drowningEmergency(bot));
+}
+
+// Head underwater with air already dropping / low: interrupt and surface.
+export function needsEmergencySurface(bot) {
+    if (!underwaterNeedsAir(bot) && !(bot && bot.entity && bot.entity.isInWater)) return false;
+    if (inLavaOrFire(bot)) return false;
+    if (!(headUnderwaterNow(bot) || (bot.entity && bot.entity.isInWater))) return false;
+    if (drowningEmergency(bot)) return true;
+    return typeof bot.oxygenLevel === 'number' && bot.oxygenLevel < 18;
+}
+
+export async function surfaceForAir(bot) {
+    if (!bot) return false;
+    try { if (bot.pathfinder && typeof bot.pathfinder.setGoal === 'function') bot.pathfinder.setGoal(null); } catch (e) { /* mock */ }
+    const startY = bot.entity && bot.entity.position ? bot.entity.position.y : 0;
+    const startAir = typeof bot.oxygenLevel === 'number' ? bot.oxygenLevel : null;
+    let lastProgress = Date.now();
+    let lastY = startY;
+    try {
+        await skills.swimToSurface(bot);
+    } catch (e) { /* jump loop below still runs */ }
+    while (bot.health > 0 && !bot.interrupt_code && !botAborted(bot)) {
+        if (!headUnderwaterNow(bot) && !(bot.entity && bot.entity.isInWater && typeof bot.oxygenLevel === 'number' && bot.oxygenLevel < 18)) break;
+        const y = bot.entity && bot.entity.position ? bot.entity.position.y : lastY;
+        const air = typeof bot.oxygenLevel === 'number' ? bot.oxygenLevel : startAir;
+        if (y > lastY + 0.2 || (startAir != null && air != null && air > startAir)) {
+            lastProgress = Date.now();
+            lastY = y;
+        }
+        if (Date.now() - lastProgress >= SURFACE_STALL_MS) break;
+        try { bot.setControlState('jump', true); } catch (e) { /* mock */ }
+        await interruptibleWaitTicks(bot, 5);
+        await interruptibleSleep(bot, 50);
+    }
+    try { bot.setControlState('jump', false); } catch (e) { /* mock */ }
+    if (botAborted(bot)) abortBotMotion(bot);
+    return !headUnderwaterNow(bot);
 }
 
 // harness:surface air / drowning recovery — self_preservation must not cancel these underwater.
@@ -386,7 +452,8 @@ export async function douseWithWater(bot) {
         if (bot.equip) await bot.equip(item, 'hand');
         if (bot.lookAt) await bot.lookAt(below.position.offset(0.5, 1, 0.5), true);
         if (bot.activateItem) await bot.activateItem();
-        await new Promise(r => setTimeout(r, 250));
+        await interruptibleSleep(bot, 250);
+        if (botAborted(bot)) return false;
         const empty = bot.inventory.findInventoryItem && bot.inventory.findInventoryItem('bucket');
         if (empty && bot.equip && bot.activateItem) {
             await bot.equip(empty, 'hand');
@@ -539,18 +606,14 @@ const modes_list = [
                 // pathfinder early so a route cannot pin the bot underwater. Surfacing uses
                 // swimToSurface (jump + dig out of a sealed column) and then keeps jumping until
                 // the head is in air — a tick cap would abort while still submerged.
-                if (drowningEmergency(bot)) {
+                // fix277: interrupt and surface whenever the head is under and air is
+                // dropping / already low — not only at the old 14/20 line. A swimming
+                // relocate at oxygen 16-17 was otherwise left to drown after a later
+                // self_preservation interrupt ran moveAway instead of swimToSurface.
+                if (drowningEmergency(bot) || needsEmergencySurface(bot)
+                    || (headUnderwaterNow(bot) && mc.shouldDisengage(bot))) {
                     execute(this, agent, async () => {
-                        if (bot.pathfinder && typeof bot.pathfinder.setGoal === 'function') bot.pathfinder.setGoal(null);
-                        try { await skills.swimToSurface(bot); } catch (e) { /* jump loop below still runs */ }
-                        // !bot.interrupt_code bounds the loop: with an interrupt set the wrapped
-                        // waitForTicks resolves at once, so without it this would spin.
-                        while (bot.health > 0 && !bot.interrupt_code) {
-                            if (!headUnderwaterNow(bot)) break;
-                            bot.setControlState('jump', true);
-                            await bot.waitForTicks(5);
-                        }
-                        bot.setControlState('jump', false);
+                        await surfaceForAir(bot);
                     });
                 }
                 // Passive jump assist: no path running, or air already dropping while a path
@@ -561,6 +624,7 @@ const modes_list = [
             }
             else if (cellsKnown && this.fall_blocks.some(name => blockAbove.name.includes(name))) {
                 execute(this, agent, async () => {
+                    if (underwaterNeedsAir(bot)) { await surfaceForAir(bot); return; }
                     await skills.moveAway(bot, 2);
                 });
             }
@@ -568,8 +632,9 @@ const modes_list = [
                 // Suffocation: head inside a solid cell (gravel already handled above). Dig out
                 // or step away; standing still drains health (2 suffocation deaths on 24 Dec).
                 execute(this, agent, async () => {
-                    try { if (bot.dig && blockAbove.diggable !== false) await bot.dig(blockAbove); } catch (e) { /* move away still runs */ }
-                    await skills.moveAway(bot, 2);
+                    if (underwaterNeedsAir(bot)) { await surfaceForAir(bot); return; }
+                    try { if (bot.dig && blockAbove.diggable !== false) await interruptibleDig(bot, blockAbove, true); } catch (e) { /* move away still runs */ }
+                    if (!botAborted(bot)) await skills.moveAway(bot, 2);
                 });
             }
             else if (fallingHard(bot, this.fallStartY)) {
@@ -601,8 +666,9 @@ const modes_list = [
                     const sameDim = this.lastSafeDim === (bot.game && bot.game.dimension);
                     const target = sameDim ? this.lastSafe : null;
                     execute(this, agent, async () => {
+                        if (underwaterNeedsAir(bot) && !inLavaOrFire(bot)) { await surfaceForAir(bot); return; }
                         await escapeLava(bot, target);
-                        if (mc.isBurning(bot)) await douseWithWater(bot);
+                        if (!botAborted(bot) && mc.isBurning(bot)) await douseWithWater(bot);
                     });
                 }
                 else {
@@ -620,6 +686,7 @@ const modes_list = [
                     const lastSafeDim = this.lastSafeDim;
                     const fleeFrom = this.lastBurnFleeFrom;
                     execute(this, agent, async () => {
+                        if (underwaterNeedsAir(bot)) { await surfaceForAir(bot); return; }
                         if (await douseWithWater(bot)) {
                             say(agent, 'Doused the fire with a water bucket.');
                             return;
@@ -634,7 +701,7 @@ const modes_list = [
                         await escapeBurnHazard(bot, lastSafe, lastSafeDim);
                         // Anti-oscillation: if the flee landed back on the previous origin, step
                         // farther once instead of bouncing between the same two cells.
-                        if (fleeFrom && bot.entity.position.distanceTo(fleeFrom) < 2
+                        if (!botAborted(bot) && fleeFrom && bot.entity.position.distanceTo(fleeFrom) < 2
                             && origin.distanceTo(bot.entity.position) >= 1
                             && nearBurnHazard(bot)) {
                             try { await skills.moveAway(bot, 12); } catch (e) { /* bounded */ }
@@ -646,11 +713,13 @@ const modes_list = [
             else if (mc.shouldDisengage(bot)) {
                 say(agent, 'I\'m dying!');
                 execute(this, agent, async () => {
-                    // fix276: pathfinder has no liquid moves. Underwater, moveAway reports
-                    // "no traversable route" and the bot sits until it drowns (live death 2).
-                    if (headUnderwaterNow(bot)) {
-                        try { await skills.swimToSurface(bot); } catch (e) { /* jump below */ }
-                        bot.setControlState('jump', true);
+                    // fix276/fix277: pathfinder has no liquid moves. Underwater, moveAway
+                    // reports "no traversable route" and the bot sits until it drowns.
+                    // Surfacing must win over generic retreat whenever the head is wet
+                    // or air is dropping (live: self_preservation interrupted a swimming
+                    // relocate at (-175,-31,93) and surface air never ran).
+                    if (underwaterNeedsAir(bot) || headUnderwaterNow(bot)) {
+                        await surfaceForAir(bot);
                         return;
                     }
                     await skills.moveAway(bot, 20);
@@ -1016,8 +1085,30 @@ export async function execute(mode, agent, func, timeout=-1) {
     let interrupted_action = agent.actions.currentActionLabel;
     mode.active = true;
     const before = snapshotState(agent.bot); // fix261: snapshot before the run
+    const bot = agent.bot;
+    const capMs = mode.name === 'self_preservation'
+        ? (Number(bot._selfPreservationMaxMs) > 0 ? Number(bot._selfPreservationMaxMs) : SELF_PRESERVATION_MAX_MS)
+        : 0;
     let code_return = await agent.actions.runAction(`mode:${mode.name}`, async () => {
-        await func();
+        if (capMs > 0) bot._actionDeadline = Date.now() + capMs;
+        let capTimer = null;
+        try {
+            if (capMs > 0) {
+                capTimer = setTimeout(() => {
+                    // Yield the harness: abort motion and mark the deadline so every
+                    // helper loop returns. Do not wait on a hung swim/dig/path.
+                    bot._actionDeadline = Date.now();
+                    abortBotMotion(bot);
+                }, capMs);
+            }
+            await func();
+        } finally {
+            if (capTimer) clearTimeout(capTimer);
+            if (capMs > 0) {
+                abortBotMotion(bot);
+                delete bot._actionDeadline;
+            }
+        }
     }, { timeout });
     mode.active = false;
     console.log(`Mode ${mode.name} finished executing, code_return: ${code_return.message}`);
