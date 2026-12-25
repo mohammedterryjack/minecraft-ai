@@ -1324,7 +1324,7 @@ export async function placeBlock(bot, blockType, x, y, z, placeOn='bottom', dont
         log(bot, `${blockType} already at ${targetBlock.position}.`);
         return false;
     }
-    const empty_blocks = ['air', 'water', 'lava', 'grass', 'short_grass', 'tall_grass', 'snow', 'dead_bush', 'fern'];
+    const empty_blocks = ['air', 'cave_air', 'water', 'lava', 'grass', 'short_grass', 'tall_grass', 'snow', 'dead_bush', 'fern'];
     if (!empty_blocks.includes(targetBlock.name)) {
         log(bot, `${targetBlock.name} in the way at ${targetBlock.position}.`);
         const removed = await breakBlockAt(bot, x, y, z);
@@ -1334,9 +1334,9 @@ export async function placeBlock(bot, blockType, x, y, z, placeOn='bottom', dont
         }
         await new Promise(resolve => setTimeout(resolve, 200)); // wait for block to break
     }
-    // get the buildoffblock and facevec based on whichever adjacent block is not empty
-    let buildOffBlock = null;
-    let faceVec = null;
+    // Collect every adjacent solid neighbour. The preferred face is tried first; if that click
+    // does not stick, later faces are tried (live 24-25 Dec: portal upper-pillar placements
+    // failed on the first/bottom face and never retried a neighbour).
     const dir_map = {
         'top': Vec3(0, 1, 0),
         'bottom': Vec3(0, -1, 0),
@@ -1358,15 +1358,14 @@ export async function placeBlock(bot, blockType, x, y, z, placeOn='bottom', dont
     }
     dirs.push(...Object.values(dir_map).filter(d => !dirs.includes(d)));
 
+    const candidates = [];
     for (let d of dirs) {
         const block = bot.blockAt(target_dest.plus(d));
-        if (!empty_blocks.includes(block.name)) {
-            buildOffBlock = block;
-            faceVec = new Vec3(-d.x, -d.y, -d.z); // invert
-            break;
+        if (block && !empty_blocks.includes(block.name)) {
+            candidates.push({ buildOffBlock: block, faceVec: new Vec3(-d.x, -d.y, -d.z) });
         }
     }
-    if (!buildOffBlock) {
+    if (!candidates.length) {
         log(bot, `Cannot place ${blockType} at ${targetBlock.position}: nothing to place on.`);
         return false;
     }
@@ -1379,41 +1378,75 @@ export async function placeBlock(bot, blockType, x, y, z, placeOn='bottom', dont
         log(bot, `FAILED: cannot place ${blockType} at ${target_dest}: the bot itself occupies that cell. Stand somewhere else or pick another cell (getNearestFreeSpace excludes occupied cells).`);
         return false;
     }
-    if (outOfReach(bot, targetBlock.position)) {
-        // too far
-        let pos = targetBlock.position;
-        let movements = world.withHotAvoidance(new pf.Movements(bot), bot);
-        bot.pathfinder.setMovements(movements);
-        await goToGoal(bot, new pf.goals.GoalNear(pos.x, pos.y, pos.z, 3));
-    }
-    if (!bot.canSeeBlock(targetBlock) || outOfReach(bot, targetBlock.position)) await _reachBlock(bot, targetBlock);
 
-    // fix42: place block with direct state verification (fail loud with clear reason)
-    try {
-        if (item_name.includes('bucket')) {
-            await useToolOnBlock(bot, item_name, buildOffBlock);
+    const faceCenter = (block, faceVec) => block.position.offset(0.5 + faceVec.x * 0.5, 0.5 + faceVec.y * 0.5, 0.5 + faceVec.z * 0.5);
+    const eyeY = () => bot.entity.position.y + (typeof bot.entity.eyeHeight === 'number' ? bot.entity.eyeHeight : 1.62);
+    // Jump so a TOP click face can sit below the eyes (placing the 2nd/3rd pillar block from
+    // the ground otherwise looks into the side face). Side/bottom faces do not need a jump —
+    // jumping into a lid cell overhead puts the hitbox in the destination (shelterNow).
+    // Skip when a jump is already in progress (pillarUp) or the bot cannot tick physics.
+    const beginJumpIfFaceAboveEyes = async (faceY, faceVec) => {
+        if (!faceVec || faceVec.y !== 1) return false;
+        if (eyeY() >= faceY - 0.01) return false;
+        if (typeof bot.setControlState !== 'function' || typeof bot.waitForTicks !== 'function') return false;
+        if (typeof bot.getControlState === 'function' && bot.getControlState('jump')) return false;
+        bot.setControlState('jump', true);
+        const baseY = bot.entity.position.y;
+        let prevY = baseY;
+        for (let tick = 0; tick < 20 && !bot.interrupt_code; tick++) {
+            await bot.waitForTicks(1);
+            const y = bot.entity.position.y;
+            if (y - baseY >= 1.0 && y <= prevY) break;
+            prevY = y;
         }
-        else {
-            await bot.equip(block_item, 'hand');
-            await bot.lookAt(buildOffBlock.position.offset(0.5, 0.5, 0.5));
-            await bot.placeBlock(buildOffBlock, faceVec);
-            // fix42: direct state verification (don't rely solely on blockUpdate timeout)
+        return true;
+    };
+
+    let lastFail = '';
+    for (let i = 0; i < candidates.length; i++) {
+        const { buildOffBlock, faceVec } = candidates[i];
+        const click = faceCenter(buildOffBlock, faceVec);
+        if (outOfReach(bot, buildOffBlock.position) || (typeof bot.canSeeBlock === 'function' && !bot.canSeeBlock(buildOffBlock))) {
+            if (bot.pathfinder && typeof goToGoal === 'function') {
+                try {
+                    let movements = world.withHotAvoidance(new pf.Movements(bot), bot);
+                    bot.pathfinder.setMovements(movements);
+                    await goToGoal(bot, new pf.goals.GoalNear(buildOffBlock.position.x, buildOffBlock.position.y, buildOffBlock.position.z, 3));
+                } catch (e) { /* retry reach below */ }
+            }
+            await _reachBlock(bot, buildOffBlock);
+        }
+        let jumped = false;
+        try {
+            jumped = await beginJumpIfFaceAboveEyes(click.y, faceVec);
+            if (item_name.includes('bucket')) {
+                await useToolOnBlock(bot, item_name, buildOffBlock);
+            }
+            else {
+                await bot.equip(block_item, 'hand');
+                if (typeof bot.lookAt === 'function') await bot.lookAt(click);
+                await bot.placeBlock(buildOffBlock, faceVec);
+            }
             await new Promise(resolve => setTimeout(resolve, 300));
             const check = bot.blockAt(target_dest);
             if (check && check.name === blockType) {
                 log(bot, `Placed ${blockType} at ${target_dest}.`);
                 return true;
             }
-            // block not where expected - log clearly (fail loud)
-            log(bot, `FAILED: placeBlock returned but ${blockType} not at ${target_dest} (found ${check?.name || 'null'})`);
-            return false;
+            lastFail = `placeBlock returned but ${blockType} not at ${target_dest} (found ${check?.name || 'null'}; face ${faceVec.x},${faceVec.y},${faceVec.z} of ${buildOffBlock.name} at ${buildOffBlock.position})`;
+            log(bot, `FAILED: ${lastFail}`);
+            if (check && check.name !== 'air' && check.name !== 'cave_air' && !empty_blocks.includes(check.name)) break;
+        } catch (err) {
+            const errMsg = String(err?.message || err).slice(0, 100);
+            lastFail = `FAILED to place ${blockType} at ${target_dest} against ${buildOffBlock.name} at ${buildOffBlock.position}: ${errMsg}`;
+            log(bot, lastFail);
+        } finally {
+            if (jumped && typeof bot.setControlState === 'function') bot.setControlState('jump', false);
         }
-    } catch (err) {
-        // fix42: include error details in the failure message
-        const errMsg = String(err?.message || err).slice(0, 100);
-        log(bot, `FAILED to place ${blockType} at ${target_dest}: ${errMsg}`);
-        return false;
+        if (i + 1 < candidates.length) log(bot, `placeBlock retrying ${blockType} at ${target_dest} against another adjacent face`);
     }
+    log(bot, `FAILED: could not place ${blockType} at ${target_dest} against any adjacent face (${lastFail || 'no attempt succeeded'})`);
+    return false;
 }
 
 // fix62: per-block tool choice: the CHEAPEST inventory item that works on this block, from game data + live inventory (no tier list).
