@@ -40,9 +40,116 @@ export async function escapeLava(bot, target) {
 }
 
 const HOT_CELL = /^(lava|fire|soul_fire)$/;
+// fix274: magma/campfire burn too; treat them as hazards when escaping, not only lava/fire cells.
+const BURN_HAZARD = /^(lava|fire|soul_fire|magma_block|campfire|soul_campfire)$/;
+export const WATER_SEEK_RANGE = 16;
+const BURN_NEIGHBORS = [[0, 0, 0], [0, 1, 0], [0, -1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]];
 
 function cellIsHot(block) {
     return !!(block && HOT_CELL.test(block.name));
+}
+
+function cellIsBurnHazard(block) {
+    return !!(block && BURN_HAZARD.test(block.name));
+}
+
+// True when the bot occupies or stands next to fire/lava/magma/campfire.
+export function nearBurnHazard(bot) {
+    if (!bot || !bot.entity || typeof bot.blockAt !== 'function') return false;
+    const p = bot.entity.position;
+    for (const [dx, dy, dz] of BURN_NEIGHBORS) {
+        if (cellIsBurnHazard(bot.blockAt(p.offset(dx, dy, dz)))) return true;
+    }
+    return false;
+}
+
+// Dry solid stand whose feet/head/floor are not burning and that is not next to a hazard.
+export function onDryNonBurningGround(bot) {
+    if (!bot || !bot.entity) return false;
+    const block = bot.blockAt(bot.entity.position);
+    const blockAbove = bot.blockAt(bot.entity.position.offset(0, 1, 0));
+    if (!block || !blockAbove) return false;
+    return isSafeStand(bot, block, blockAbove) && !nearBurnHazard(bot);
+}
+
+function hasWaterBucket(bot) {
+    return !!(bot.inventory && bot.inventory.findInventoryItem && bot.inventory.findInventoryItem('water_bucket'));
+}
+
+function nearestWater(bot, range = WATER_SEEK_RANGE) {
+    if (!mc.waterWorksHere(bot)) return null;
+    try {
+        return world.getNearestBlock(bot, 'water', range);
+    } catch (e) {
+        return null;
+    }
+}
+
+function cellIsDrySafe(bot, c) {
+    const below = bot.blockAt(c.offset(0, -1, 0));
+    const feet = bot.blockAt(c);
+    const head = bot.blockAt(c.offset(0, 1, 0));
+    if (!below || !feet || !head) return false;
+    if (below.boundingBox !== 'block' || BURN_HAZARD.test(below.name) || below.name === 'water') return false;
+    if (BURN_HAZARD.test(feet.name) || BURN_HAZARD.test(head.name) || feet.name === 'water' || head.name === 'water') return false;
+    if (feet.boundingBox === 'block' || head.boundingBox === 'block') return false;
+    for (const [dx, dy, dz] of BURN_NEIGHBORS) {
+        if (cellIsBurnHazard(bot.blockAt(c.offset(dx, dy, dz)))) return false;
+    }
+    return true;
+}
+
+// Nearest dry non-burning stand away from the current cell (used to leave fire/magma).
+export function nearestDrySafeCell(bot, r = 12) {
+    if (!bot || !bot.entity || typeof bot.blockAt !== 'function') return null;
+    const p = bot.entity.position.floored();
+    let best = null, bd = Infinity;
+    for (let dx = -r; dx <= r; dx++) for (let dz = -r; dz <= r; dz++) for (let dy = -2; dy <= 2; dy++) {
+        if (dx === 0 && dy === 0 && dz === 0) continue;
+        const c = p.offset(dx, dy, dz);
+        if (!cellIsDrySafe(bot, c)) continue;
+        const d = dx * dx + dz * dz + dy * dy;
+        if (d < bd) { bd = d; best = c; }
+    }
+    return best;
+}
+
+// Leave a burn hazard onto dry ground: prefer a nearby safe cell, then lastSafe, then a
+// bounded moveAway. Never used for residual afterburn on already-safe ground (that ping-ponged).
+export async function escapeBurnHazard(bot, lastSafe, lastSafeDim) {
+    const dry = nearestDrySafeCell(bot, 12);
+    if (dry) {
+        try {
+            const ok = await skills.goToPosition(bot, dry.x, dry.y, dry.z, 0);
+            if (ok) return true;
+        } catch (e) { /* fall through */ }
+    }
+    const sameDim = lastSafeDim === (bot.game && bot.game.dimension);
+    if (sameDim && lastSafe && bot.entity.position.distanceTo(lastSafe) > 1.5) {
+        try {
+            const ok = await skills.goToPosition(bot, lastSafe.x, lastSafe.y, lastSafe.z, 0);
+            if (ok) return true;
+        } catch (e) { /* fall through */ }
+    }
+    try { await skills.moveAway(bot, 8); } catch (e) { /* report via return */ }
+    return onDryNonBurningGround(bot);
+}
+
+export async function seekNearbyWater(bot, range = WATER_SEEK_RANGE) {
+    const water = nearestWater(bot, range);
+    if (!water || !water.position) return false;
+    const pos = water.position;
+    try {
+        return !!(await skills.goToPosition(bot, pos.x, pos.y, pos.z, 0.2));
+    } catch (e) {
+        return false;
+    }
+}
+
+// harness:surface air / drowning recovery — self_preservation must not cancel these underwater.
+export function isSurfaceRecoveryAction(label) {
+    const s = String(label || '');
+    return /(?:^|:)surface(?:\s+air)?$/i.test(s) || /surface air/i.test(s) || /swimToSurface/i.test(s);
 }
 
 // Place water at the feet by using the bucket on the block below (the bot's own cell
@@ -161,6 +268,7 @@ const modes_list = [
         active: false,
         lastSafe: null, // fix243: filled by update(); null until a safe stand is recorded
         lastSafeDim: null, // fix243: dimension of lastSafe — a safe cell is only a destination in its own dimension
+        lastBurnFleeFrom: null, // fix274: origin of the last hazard flee, used to refuse a bounce-back
         fallStartY: null,
         fall_blocks: ['sand', 'gravel', 'concrete_powder'], // includes matching substrings like 'sandstone' and 'red_sand'
         update: async function (agent) {
@@ -182,6 +290,16 @@ const modes_list = [
             }
             if (bot.entity.onGround) this.fallStartY = bot.entity.position.y;
             else if (this.fallStartY == null) this.fallStartY = bot.entity.position.y;
+            // fix274: an active surface-air / drowning-recovery step must finish while the head is
+            // underwater. Interrupting it (live: VERIFY surface air INTERRUPTED by mode:self_preservation
+            // in 0.1s, head still under water) cancelled the only action that was getting air back.
+            const running = String(agent.actions && agent.actions.currentActionLabel || '');
+            if (cellsKnown && submergedHead(blockAbove) && isSurfaceRecoveryAction(running)) {
+                if (!bot.pathfinder.goal || (typeof bot.oxygenLevel === 'number' && bot.oxygenLevel < 16)) {
+                    bot.setControlState('jump', true);
+                }
+                return;
+            }
             if (cellsKnown && submergedHead(blockAbove)) {
                 // fix120: emergency surfacing. The old assist below only helped when no path was
                 // running, so a pathfinder route across open water stayed submerged and drowned the
@@ -233,8 +351,7 @@ const modes_list = [
             else if (fallingHard(bot, this.fallStartY)) {
                 execute(this, agent, async () => { await mlgWater(bot); });
             }
-            else if ((cellsKnown && (cellIsHot(block) || cellIsHot(blockAbove))) || mc.isBurning(bot)) {
-                say(agent, 'I\'m on fire!');
+            else if ((cellsKnown && (cellIsHot(block) || cellIsHot(blockAbove) || nearBurnHazard(bot))) || mc.isBurning(bot)) {
                 // fix243 (live icefox2000, 4 Dec, nether — ≥3 lava deaths, health drained 15→0 each time):
                 // with a water bucket held this branch used to place water into the cell the bot itself
                 // occupied — and that place can never succeed: placeBlock refuses the bot's own cell (fix134;
@@ -244,11 +361,18 @@ const modes_list = [
                 // cell" at (-23,87,3) and (-11,69,36), health 15→0, "tried to swim in lava", died; without a
                 // bucket the escape below ran and worked). Water cannot fix being INSIDE lava/fire; leaving
                 // can. So burn in lava now always flees: escapeLava toward lastSafe when one is known ON THIS
-                // DIMENSION (a cross-dim lastSafe points to a meaningless way), else up-and-forward; fire
-                // without lava flees to the nearest water or moveAway(5).
+                // DIMENSION (a cross-dim lastSafe points to a meaningless way), else up-and-forward.
                 // After leaving lava the bot can still be on fire on solid ground — douse then.
+                //
+                // fix274 (live 25 Dec, icefox burn death 03:10:49 GMT): on-fire with an empty bucket
+                // fired moveAway(5) ~11 times (~every 1.3s), bouncing (-8,-54,-4) <-> (-13,-54,-3)
+                // until HP 19→0. Residual afterburn on dry ground kept matching isBurning, and
+                // moveAway inverted back toward the previous cell. Seek reachable water first;
+                // escape onto dry ground only while still in/adjacent to the hazard; once already
+                // on dry non-burning ground with no water nearby, wait the afterburn out.
                 const inLava = cellsKnown && (block.name === 'lava' || blockAbove.name === 'lava');
                 if (inLava) {
+                    say(agent, 'I\'m on fire!');
                     const sameDim = this.lastSafeDim === (bot.game && bot.game.dimension);
                     const target = sameDim ? this.lastSafe : null;
                     execute(this, agent, async () => {
@@ -257,19 +381,40 @@ const modes_list = [
                     });
                 }
                 else {
+                    const inHazard = cellsKnown && (cellIsHot(block) || cellIsHot(blockAbove) || nearBurnHazard(bot));
+                    const dryAfterburn = !inHazard && onDryNonBurningGround(bot) && mc.isBurning(bot);
+                    const canDouse = hasWaterBucket(bot) && mc.waterWorksHere(bot);
+                    const waterNear = dryAfterburn && !canDouse ? nearestWater(bot, WATER_SEEK_RANGE) : null;
+                    // Residual afterburn on dry ground, empty bucket, no reachable water: do not
+                    // interrupt and do not moveAway — that was the ping-pong death loop.
+                    if (dryAfterburn && !canDouse && !waterNear) {
+                        return;
+                    }
+                    say(agent, 'I\'m on fire!');
+                    const lastSafe = this.lastSafe;
+                    const lastSafeDim = this.lastSafeDim;
+                    const fleeFrom = this.lastBurnFleeFrom;
                     execute(this, agent, async () => {
                         if (await douseWithWater(bot)) {
                             say(agent, 'Doused the fire with a water bucket.');
                             return;
                         }
-                        let nearestWater = world.getNearestBlock(bot, 'water', 20);
-                        if (nearestWater) {
-                            const pos = nearestWater.position;
-                            let success = await skills.goToPosition(bot, pos.x, pos.y, pos.z, 0.2);
-                            if (success) say(agent, 'Found some water, ahhhh that\'s better!');
+                        if (await seekNearbyWater(bot, WATER_SEEK_RANGE)) {
+                            say(agent, 'Found some water, ahhhh that\'s better!');
                             return;
                         }
-                        await skills.moveAway(bot, 5);
+                        // Still in or next to the hazard: leave onto dry ground. Already safe: stop.
+                        if (!nearBurnHazard(bot) && onDryNonBurningGround(bot)) return;
+                        const origin = bot.entity.position.clone();
+                        await escapeBurnHazard(bot, lastSafe, lastSafeDim);
+                        // Anti-oscillation: if the flee landed back on the previous origin, step
+                        // farther once instead of bouncing between the same two cells.
+                        if (fleeFrom && bot.entity.position.distanceTo(fleeFrom) < 2
+                            && origin.distanceTo(bot.entity.position) >= 1
+                            && nearBurnHazard(bot)) {
+                            try { await skills.moveAway(bot, 12); } catch (e) { /* bounded */ }
+                        }
+                        this.lastBurnFleeFrom = origin;
                     });
                 }
             }
@@ -781,6 +926,7 @@ export function resetModeRuntime() {
         mode.suppressedUntil = 0;
         mode.active = false;
         if ('fallStartY' in mode) mode.fallStartY = null;
+        if ('lastBurnFleeFrom' in mode) mode.lastBurnFleeFrom = null;
     }
 }
 

@@ -27,6 +27,19 @@ import { logExitCause, writeProcessLoud } from '../process/exit_log.js';
 import { applyDisconnect, latchBackendStopping, resumeWhenBackendReady } from '../process/backend_unavailable.js';
 import { armBackendReady, requireBackendLogDir, configuredLink } from '../process/backend_ready.js';
 
+// fix274: 30s fired twice during a normal 64s server restart and logged the misses as crashes.
+// Default 90s covers that boot; SPAWN_TIMEOUT overrides; genuine stuck logins still exit.
+export const DEFAULT_SPAWN_TIMEOUT_S = 90;
+export function resolveSpawnTimeoutSeconds(configured, envValue = process.env.SPAWN_TIMEOUT) {
+    if (envValue != null && String(envValue).trim() !== '') {
+        const n = Number(envValue);
+        if (Number.isFinite(n) && n > 0) return n;
+    }
+    const n = Number(configured);
+    if (Number.isFinite(n) && n > 0) return n;
+    return DEFAULT_SPAWN_TIMEOUT_S;
+}
+
 export class Agent {
     async start(load_mem=false, init_message=null, count_id=0) {
         this.last_sender = null;
@@ -140,7 +153,7 @@ export class Agent {
             else
                 this.bot.chat(`/skin clear`);
         });
-		const spawnTimeoutDuration = settings.spawn_timeout;
+		const spawnTimeoutDuration = resolveSpawnTimeoutSeconds(settings.spawn_timeout);
         const spawnTimeout = setTimeout(() => {
             const msg = `Bot has not spawned after ${spawnTimeoutDuration} seconds. Exiting.`;
             logExitCause(msg);
