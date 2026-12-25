@@ -81,6 +81,29 @@ import { setMovementStore } from '../utils/movement_model.js';
 const PLAYER_QUIET_MS = 90 * 1000;
 const PARK_MS = 15 * 60 * 1000;
 const BAN_MS = 10 * 60 * 1000;
+// fix248 parks a goal after this many consecutive mode interrupts (hostile-dense escape valve).
+export const MODE_INTERRUPT_PARK = 4;
+
+// fix274: read the interrupt source recorded on the action result ({ kind, by }).
+export function interruptByLabel(run) {
+    const src = run && run.interruptedBy;
+    if (!src) return '';
+    if (typeof src === 'string') return src;
+    return String(src.by || '');
+}
+
+// Transient survival pauses (self_preservation / unstuck) are not evidence the step cannot
+// work and are not hostile-dense ground. They must not count toward the 4x park.
+export function isTransientModeInterrupt(run) {
+    return /^mode:(self_preservation|unstuck)$/.test(interruptByLabel(run));
+}
+
+// Relocate/explore is how the bot leaves a bad area; parking it after mode interrupts
+// traps the bot (live 25 Dec: explore parked 15 min, then immediately re-picked).
+export function isExploreRelocate(goal, step) {
+    return !!(goal && goal.key === 'explore') || !!(step && step.action === 'relocate');
+}
+
 // fix257: a special that fails may name a remedy (e.g. "walk far away (>=400 blocks)"); the harness runs it on the
 // next step to escape the dead zone instead of re-picking the same failing special (live 13 Dec: build_nether_portal
 // re-picked for hours with that message while the bot never moved). The cooldown caps how fast a relocate can be
@@ -564,6 +587,11 @@ export class Harness {
         // into water/lava counts). Re-check before executing; drop the action and re-decide on the next tick.
         const stale = this._staleContext(bot, state);
         if (stale) { console.log(`[harness] context changed while deciding (${stale}); dropping ${goal.special ? 'special ' + goal.special : stepLabel(step)}, replanning`); return; }
+        // fix274: parked goals/steps must not run even if the LLM (or a stale hint) named them.
+        if (goal && this._isParked(goal.key)) {
+            console.log(`[harness] goal ${goal.key} is parked; skipping ${goal.special ? 'special ' + goal.special : (step ? stepLabel(step) : 'step')}`);
+            return;
+        }
         if (goal.special) { await this._runSpecial(goal, state, why); return; }
         const label = stepLabel(step);
         console.log(`[harness] goal ${goal.key} (${why}); plan ${plan.length ? plan.map(stepLabel).join(' > ') : label}; doing ${label}`);
@@ -600,7 +628,9 @@ export class Harness {
         // SAME step label ran >= STALL_REPEAT times inside the last STALL_WINDOW steps and the action feeds no stats
         // (relocate/equip have no other loop breaker), the goal is STALLED: park it 15 min, block re-offering that
         // label, and record WHY (the note reaches the next LLM prompt through the NOTES section in buildPrompt).
-        {
+        // fix274: interrupted relocates are not a TRUE-but-pointless stall; counting them parked
+        // explore after four mode:self_preservation cuts (live 25 Dec).
+        if (v.failure !== 'INTERRUPTED') {
             this.progressWindow.push(label);
             if (this.progressWindow.length > STALL_WINDOW) this.progressWindow.shift();
             if (this.progressWindow.length >= STALL_REPEAT) {
@@ -658,9 +688,20 @@ export class Harness {
                 // froze the goal chain after 2-3 interrupts (live 7 Dec: find/hunt blaze ~145/190 attempts
                 // INTERRUPTED, 0 blaze rods in ~74 h; the p-stat and the LLM state were polluted too). A step
                 // interrupted 4x in a row IS hostile-dense ground: park the goal 15 min so the bot moves on.
-                const k = (this.interrupts.get(sk) || 0) + 1;
+                //
+                // fix274: mode:self_preservation / unstuck pauses are transient (burn, drown, unstuck) — they
+                // are not hostile-dense evidence and must not park explore/relocate. Relocate is the escape
+                // from a bad area; parking it after 4 self_preservation cuts trapped icefox (live 25 Dec).
                 this.consecutive.delete(sk);
-                if (k >= 4) {
+                if (isTransientModeInterrupt(run) || isExploreRelocate(goal, step)) {
+                    this.interrupts.delete(sk);
+                    console.log(`[harness] ${label} interrupted by ${interruptByLabel(run) || 'mode'} (transient/explore — not counted toward park)`);
+                    this._status(goal, plan, label, `${v.verdict} ${v.failure}`, detail);
+                    this.mem.save();
+                    return;
+                }
+                const k = (this.interrupts.get(sk) || 0) + 1;
+                if (k >= MODE_INTERRUPT_PARK) {
                     this.interrupts.delete(sk);
                     this.parked.set(goal.key, Date.now() + PARK_MS);
                     console.log(`[harness] ${label} interrupted ${k}x by modes; goal ${goal.key} parked 15 min (hostile-dense ground — leave the area)`);

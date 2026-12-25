@@ -72,6 +72,10 @@ if (process.env.NUM_EXAMPLES) {
 if (process.env.LOG_ALL) {
     settings.log_all_prompts = process.env.LOG_ALL;
 }
+if (process.env.SPAWN_TIMEOUT) {
+    const n = Number(process.env.SPAWN_TIMEOUT);
+    if (Number.isFinite(n) && n > 0) settings.spawn_timeout = n;
+}
 if (process.env.SETTINGS_JSON) {
     try {
         Object.assign(settings, JSON.parse(process.env.SETTINGS_JSON));

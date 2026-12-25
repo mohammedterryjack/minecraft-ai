@@ -144,7 +144,7 @@
     },
     "spawn_timeout": {
         "type": "number",
-        "description": "Number of seconds allowed for the bot to spawn before throwing an error. Increase when spawning takes a while.",
-        "default": 30
+        "description": "Number of seconds allowed for the bot to spawn before throwing an error. Increase when spawning takes a while. Default 90s covers a normal ~64s server boot; override with SPAWN_TIMEOUT.",
+        "default": 90
     }
 }
