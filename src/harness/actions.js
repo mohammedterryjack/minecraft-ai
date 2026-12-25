@@ -83,9 +83,10 @@ export async function actFind(bot, step, mem) {
     }
     // Fan out with growing hops (40, 60, 80, 100) so a blocked or barren direction does not end the search early.
     // fix270: bound each hop so a stuck walk cannot burn the 4-minute find budget (live 24 Dec: 21 timeouts).
+    // fix275: abort a hop that makes negligible progress instead of waiting out the hard cap.
     for (let i = 0; i < 4 && !(await seenAsync()); i++) {
         const before = bot.entity.position.clone();
-        await bounded(bot, exploreHop(bot, mem, 40 + 20 * i), 40000).catch(() => false);
+        await progressBounded(bot, exploreHop(bot, mem, 40 + 20 * i), 40000).catch(() => false);
         if (bot.interrupt_code) break;
         // A hop that did not leave the starting cell is a stuck move: skip the remaining longer hops
         // on this search rather than retrying the same blocked ground until the action timeout.
@@ -364,6 +365,37 @@ export async function bounded(bot, promise, ms) {
     return r;
 }
 
+// fix275 (live 25 Dec: explore/relocate spent 96s underground moving only 2 blocks): abort a hop
+// that gains < minProgress blocks over stallMs, instead of burning the 45–90 s hard cap.
+export const HOP_STALL_MS = 18000;
+export const HOP_MIN_PROGRESS = 3;
+export async function progressBounded(bot, promise, ms, stallMs = HOP_STALL_MS, minProgress = HOP_MIN_PROGRESS) {
+    const start = bot && bot.entity && bot.entity.position && typeof bot.entity.position.clone === 'function'
+        ? bot.entity.position.clone() : null;
+    const t0 = Date.now();
+    let stallTimer = null;
+    const stall = new Promise((resolve) => {
+        if (!start) return;
+        stallTimer = setInterval(() => {
+            if (!bot.entity || !bot.entity.position) return;
+            const moved = bot.entity.position.distanceTo(start);
+            if (Date.now() - t0 >= stallMs && moved < minProgress) {
+                try { bot.pathfinder && bot.pathfinder.stop(); } catch (e) {}
+                resolve('stall');
+            }
+        }, 400);
+    });
+    try {
+        const r = await Promise.race([bounded(bot, promise, ms), stall]);
+        if (r === 'stall') {
+            try { bot.pathfinder && bot.pathfinder.stop(); } catch (e) {}
+        }
+        return r;
+    } finally {
+        clearInterval(stallTimer);
+    }
+}
+
 async function walkAway(bot, dist) {
     const p = bot.entity.position;
     const ang = (bot.entity.yaw || 0) + Math.PI;   // behind the facing (tosses go forward)
@@ -560,7 +592,10 @@ export function roofCount(bot, up = 64) {
 export async function actRelocate(bot, step, mem) {
     const from = bot.entity.position.clone();
     const dim = String(bot.game && bot.game.dimension || '').replace('minecraft:', '');
-    if (dim === 'overworld' && roofCount(bot) >= 3) { await bounded(bot, skills.goToSurface(bot), 90000).catch(() => false); }
+    const underground = dim === 'overworld' && roofCount(bot) >= 3;
+    // fix275: a deep-cave surface walk used to sit on a 90 s bound (live: 96 s, 2 blocks, y=-55).
+    // Abort early on negligible progress; a later blocked-hop path retries the climb.
+    if (underground) { await progressBounded(bot, skills.goToSurface(bot), 30000).catch(() => false); }
     // fix267: travel in one consistent direction — away from the avoid point when given (dead-zone
     // remedy), otherwise a persistent outward heading — so net displacement approaches step.dist
     // (the old 3-hop fan-out cancelled to ~20-35% of the requested distance).
@@ -577,16 +612,25 @@ export async function actRelocate(bot, step, mem) {
     const want = step.dist || 120;
     const hop = Math.round(want / 2);
     const startHeading = heading;
+    let blockedHops = 0;
     for (let i = 0; i < 3 && bot.entity.position.distanceTo(from) < want; i++) {
         const before = bot.entity.position.clone();
         // fix270: bound each hop so a stuck path cannot burn the relocate budget, and rotate the
         // heading after a hop that barely moved so the next hop (and the next relocate) does not
         // repeat the same blocked 120-block line (live 24 Dec: STALL — repeated relocate 120 4x).
-        await bounded(bot, exploreHop(bot, mem, hop, heading), 45000).catch(() => false);
+        // fix275: progressBounded keeps the 45000 ms hard cap and cuts a hop that stays under 3
+        // blocks of 3D progress for ~18 s.
+        await progressBounded(bot, exploreHop(bot, mem, hop, heading), 45000).catch(() => false);
         if (bot.interrupt_code) break;
         if (bot.entity.position.distanceTo(before) < 8) {
+            blockedHops++;
             heading = (heading + Math.PI / 2) % (Math.PI * 2);
             if (!avoid) mem.data.relocateHeading = heading;
+            // Repeated blocked horizontal hops deep underground: try climbing out instead of
+            // burning the remaining hops on the same cave walls.
+            if (underground && blockedHops >= 2 && dim === 'overworld') {
+                await progressBounded(bot, skills.goToSurface(bot), 30000).catch(() => false);
+            }
         }
     }
     const moved = bot.entity.position.distanceTo(from);

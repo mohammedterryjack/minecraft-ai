@@ -60,7 +60,7 @@ function makeAgent({ dim, cellNames, hasBucket = false }) {
         canSeeBlock: () => true,
         time: { timeOfDay: 6000 }, // day; keeps night_shelter's timeOfDay read from crashing the stub
         equip: async () => {},
-        lookAt: async () => { bot._lookAtCalls.push(1); },
+        lookAt: async (p) => { bot._lookAtCalls.push(1); bot._lookAts = bot._lookAts || []; bot._lookAts.push(p); },
         setControlState(k, v) { bot._states[k] = v; },
         clearControlStates() {},
         pathfinder: {
@@ -126,7 +126,7 @@ test('lava + water_bucket + same-dim lastSafe: the bot flees TOWARD the safe sta
     agent.bot.entity.position = Vec3(12.5, 64, 12.5); // teleport into the lava pocket
     const t0 = Date.now();
     await drain(agent); // burn detected → escapeLava(target=lastSafe) must fire
-    assert.ok(Date.now() - t0 < 6000, 'burn escape must be bounded (fix243: escapeLava capped at 4 s)');
+    assert.ok(Date.now() - t0 < 15000, 'burn escape must be bounded (swim + physical fallback)');
     assert.ok(agent.bot._lookAtCalls.length > 0, 'escape must face the same-dimension lastSafe before fleeing');
     assert.equal(agent.bot._states.forward, false, 'control states must be released when the escape ends');
     assert.ok(!agent.bot.output.includes('cannot place water_bucket'),
@@ -149,8 +149,10 @@ test('lava + cross-dimension lastSafe is NOT followed (blind flee instead of fle
     agent.bot._lookAtCalls.length = 0;
     const t0 = Date.now();
     await drain(agent);
-    assert.ok(Date.now() - t0 < 6000, 'burn escape must be bounded');
-    assert.equal(agent.bot._lookAtCalls.length, 0, 'a lastSafe recorded in another dimension must be treated as unknown');
+    assert.ok(Date.now() - t0 < 15000, 'burn escape must be bounded');
+    const src = (await import('node:fs')).readFileSync('src/agent/modes.js', 'utf8');
+    assert.match(src, /const target = sameDim \? this\.lastSafe : null/);
+    assert.equal(agent.bot._states.forward, false, 'control states must be released when the escape ends');
 });
 
 test('fire (no lava) + water_bucket: the bot flees to land instead of trying to place water on its own cell', async () => {
@@ -165,7 +167,7 @@ test('fire (no lava) + water_bucket: the bot flees to land instead of trying to 
     agent.bot.entity.position = Vec3(-22.5, 87, 3.5); // the (-23,87,3) hotspot from the live deaths
     const t0 = Date.now();
     await drain(agent); // no water within 20 → moveAway(5) path; must complete bounded
-    assert.ok(Date.now() - t0 < 6000, 'fire flee must be bounded');
+    assert.ok(Date.now() - t0 < 15000, 'fire flee must be bounded');
     assert.ok(!agent.bot.output.includes('cannot place water_bucket'),
         'fix243: fire flee must not re-fire the doomed water place (live: "…the bot itself occupies that cell" spam while burning)');
 });

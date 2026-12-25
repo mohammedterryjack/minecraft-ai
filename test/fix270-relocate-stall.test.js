@@ -61,6 +61,6 @@ test('fix270: a successful 120-block relocate keeps the persistent heading', asy
 
 test('fix270: find and relocate bound each hop so a stuck walk cannot burn the action timeout', () => {
     const src = readFileSync('src/harness/actions.js', 'utf8');
-    assert.match(src, /bounded\(bot, exploreHop\(bot, mem, 40 \+ 20 \* i\), 40000\)/);
-    assert.match(src, /bounded\(bot, exploreHop\(bot, mem, hop, heading\), 45000\)/);
+    assert.match(src, /progressBounded\(bot, exploreHop\(bot, mem, 40 \+ 20 \* i\), 40000\)/);
+    assert.match(src, /progressBounded\(bot, exploreHop\(bot, mem, hop, heading\), 45000\)/);
 });
