@@ -217,6 +217,13 @@ export async function buildNetherPortal(bot, mem) {
 // A remembered portal further than this is not worth the trek (live 01:35: 2,300 blocks away at night, health 4,
 // drowned on the way); building a new one is cheaper. Same limit decides whether build_nether_portal is done.
 export const PORTAL_REACH = 300;
+// Overworld: a portal farther than PORTAL_REACH is cheaper to rebuild than to trek (live 01:35).
+// Nether: the portal is the only exit. A fortress hunt walks well past 300 blocks, and forgetting
+// the return portal stranded the bot with "no nether_portal known".
+export const NETHER_PORTAL_REACH = 100000;
+export function portalReachFor(dim) {
+    return dim === 'the_nether' ? NETHER_PORTAL_REACH : PORTAL_REACH;
+}
 const portalNear = (mem, pos, dim) => {
     const q = mem.data.portals && mem.data.portals[dim];
     if (q && (!pos || Math.hypot(q.x - pos.x, q.z - pos.z) <= PORTAL_REACH)) return true;
@@ -241,8 +248,9 @@ export async function usePortal(bot, mem, blockName = 'nether_portal') {
     const m = await scanNearby(bot, { r: 24, dy: 12 });
     if (m.has(blockName)) target = m.get(blockName).pos;
     const p = bot.entity.position;
-    if (!target && mem.data.portals && mem.data.portals[from]) { const q = mem.data.portals[from]; if (Math.hypot(q.x - p.x, q.z - p.z) <= PORTAL_REACH) target = new Vec3(q.x, q.y, q.z); }
-    if (!target && mem.knownBlock) { const q = mem.knownBlock(blockName, p, PORTAL_REACH, from); if (q) target = new Vec3(q.x, q.y, q.z); }
+    const reach = portalReachFor(from);
+    if (!target && mem.data.portals && mem.data.portals[from]) { const q = mem.data.portals[from]; if (Math.hypot(q.x - p.x, q.z - p.z) <= reach) target = new Vec3(q.x, q.y, q.z); }
+    if (!target && mem.knownBlock) { const q = mem.knownBlock(blockName, p, reach, from); if (q) target = new Vec3(q.x, q.y, q.z); }
     if (!target) return { detail: `no ${blockName} known in ${from}` };
     await skills.goToPosition(bot, target.x + 0.5, target.y, target.z + 0.5, 0);
     // Arrived but no portal block here any more (broken): forget it, so the ladder rebuilds instead of retrying.
@@ -370,10 +378,21 @@ export async function activateEndPortal(bot, mem) {
 export async function fightDragon(bot) {
     if (dimOf(bot) !== 'the_end') return { detail: 'not in the end' };
     for (let i = 0; i < 10; i++) {
-        const crystal = Object.values(bot.entities).find(e => e.name === 'end_crystal' && e.position.distanceTo(bot.entity.position) < 6);
-        if (crystal) { await skills.attackEntity(bot, crystal, true); continue; }
+        // Crystals sit on obsidian pillars ~20-40 blocks from the fountain. A 6-block filter
+        // never saw them, so the dragon kept healing and the fight could not finish.
+        const crystals = Object.values(bot.entities).filter(e => e && e.name === 'end_crystal' && e.position);
+        crystals.sort((a, b) => a.position.distanceTo(bot.entity.position) - b.position.distanceTo(bot.entity.position));
+        const crystal = crystals[0];
+        if (crystal) {
+            if (crystal.position.distanceTo(bot.entity.position) > 4) {
+                await skills.goToPosition(bot, crystal.position.x, crystal.position.y, crystal.position.z, 3);
+            }
+            await skills.attackEntity(bot, crystal, true);
+            continue;
+        }
         const dragon = Object.values(bot.entities).find(e => e.name === 'ender_dragon');
         if (dragon && dragon.position.distanceTo(bot.entity.position) < 8) { await skills.attackEntity(bot, dragon, false); continue; }
+        if (dragon) { await skills.goToPosition(bot, dragon.position.x, dragon.position.y, dragon.position.z, 4); continue; }
         await skills.goToPosition(bot, 0, 64, 0, 4);   // the fountain at (0, ~64, 0): the dragon perches here
         await sleep(2000);
         if (bot.interrupt_code) break;

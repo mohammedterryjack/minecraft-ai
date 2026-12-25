@@ -30,6 +30,28 @@ export function travelSpecial(from, to) {
     return null;
 }
 
+// VERIFY for specials. Travel succeeds only in the destination dimension, and a refused landing
+// is a failure even when flee failed and the bot is still standing in the target dimension.
+export function specialVerified(goal, after, detail = '') {
+    if (/landing in \S+ refused/.test(String(detail || ''))) return false;
+    if (!goal || !after) return false;
+    if (goal.travelTo) return after.dim === goal.travelTo;
+    if (goal.special === 'enter_nether') return after.dim === 'the_nether';
+    if (goal.special === 'go_overworld') return after.dim === 'overworld';
+    return !!(after.specialDone && after.specialDone(goal.special));
+}
+
+// Multi-step endgame specials report progress before the completion predicate is true.
+// Counting those as hard failures parked locate_stronghold after 3 eye throws and the dragon
+// fight after 3 perch attempts.
+export function specialInProgress(special, detail, after = {}) {
+    const d = String(detail || '');
+    if (special === 'locate_stronghold') return /followed eye|eye pointed down|stronghold found|end portal frame in sight/.test(d);
+    if (special === 'activate_end_portal') return /placed [1-9]\d* eyes/.test(d);
+    if (special === 'kill_ender_dragon') return after.dim === 'the_end' && /dragon still alive|no dragon in sight/.test(d);
+    return false;
+}
+
 const MIN_STEP_MS = 1500;
 
 // fix252 (idea-1/idea-2, adapted from gta6-xbox-mcp's stall checks + epoch guard): a rolling window of
@@ -47,7 +69,7 @@ const STALL_WINDOW = 6, STALL_REPEAT = 4, STALE_JUMP = 64;
 const SPECIALS = {
     build_nether_portal: { fn: buildNetherPortal, min: 6 },
     enter_nether: { fn: (bot, mem) => usePortal(bot, mem, 'nether_portal'), min: 3 },
-    go_overworld: { fn: (bot, mem) => usePortal(bot, mem, 'nether_portal'), min: 3 },
+    go_overworld: { fn: (bot, mem) => usePortal(bot, mem, 'nether_portal'), min: 10 },
     locate_stronghold: { fn: locateStronghold, min: 10 },
     activate_end_portal: { fn: activateEndPortal, min: 5 },
     kill_ender_dragon: { fn: fightDragon, min: 10 },
@@ -469,8 +491,16 @@ export class Harness {
         if (!goal) {
             this._markMilestones(state);
             goal = nextLadderGoal(state, (k) => this._isParked(k));
-            if (!goal) { this._idle('ladder exhausted or all parked'); return; }
-            why = 'tech tree';
+            if (!goal) {
+                // The Nether is not a place to idle: a parked pearl/eye goal used to return null
+                // (later specials blocked) and the bot never walked back through the portal.
+                if (state.dim === 'the_nether' && !this._isParked('special:go_overworld')) {
+                    goal = { special: 'go_overworld', key: 'special:go_overworld', travelTo: 'overworld' };
+                    why = 'ladder cannot proceed in the_nether: return to overworld';
+                } else {
+                    this._idle('ladder exhausted or all parked'); return;
+                }
+            } else why = 'tech tree';
         }
         if (goal.dim && goal.dim !== state.dim) {
             // Wrong dimension for this goal: travel first (overworld is the hub: nether and end portals both start there).
@@ -695,9 +725,8 @@ export class Harness {
         if (!bot.entity) return;
         const after = await this.snapshot();
         // Travel is verified by the dimension reached; other specials by their own world-state predicate.
-        const done = goal.travelTo ? after.dim === goal.travelTo
-            : goal.special === 'enter_nether' ? after.dim === 'the_nether'
-            : goal.special === 'go_overworld' ? after.dim === 'overworld' : after.specialDone(goal.special);
+        // A refused landing is never success, even if flee failed and the bot is still in the target dim.
+        const done = specialVerified(goal, after, detail);
         const verdict = done ? 'TRUE' : (run.interrupted && !run.timedout ? 'UNKNOWN' : 'FALSE');
         this.mem.record('special', goal.special, verdict, secs);
         this._pushRecent({ label, verdict, failure: null, secs: Math.round(secs), by: this.lastBy, detail: String(detail || '').slice(0, 90), pos: state && state.pos ? state.pos.clone() : null });
@@ -709,8 +738,9 @@ export class Harness {
             // Do not park the special while a dead-zone escape is still incomplete: the next
             // step must be allowed to chain another relocate instead of sitting 15 min in place.
             const escaping = this._lastRemedy && this._lastRemedy.completed === false;
-            if (n >= 3 && !escaping) { this.parked.set(goal.key, Date.now() + PARK_MS); this.goalFails.delete(goal.key); this.mem.addNote(`${goal.special}: 3 tries failed (${detail})`); console.log(`[harness] goal ${goal.key} parked 15 min`); }
-            else if (n >= 3 && escaping) { this.goalFails.set(goal.key, 2); console.log(`[harness] ${goal.special} still failing during an incomplete dead-zone escape; not parking`); }
+            const progressing = specialInProgress(goal.special, detail, after);
+            if (n >= 3 && !escaping && !progressing) { this.parked.set(goal.key, Date.now() + PARK_MS); this.goalFails.delete(goal.key); this.mem.addNote(`${goal.special}: 3 tries failed (${detail})`); console.log(`[harness] goal ${goal.key} parked 15 min`); }
+            else if (n >= 3 && (escaping || progressing)) { this.goalFails.set(goal.key, 2); console.log(`[harness] ${goal.special} still in progress (${detail}); not parking`); }
         } else this.goalFails.delete(goal.key);
         this._status(goal, [label], label, verdict, detail);
         this.mem.save();
