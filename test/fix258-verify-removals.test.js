@@ -47,17 +47,19 @@ test('fix258: a successful tossJunk (inventory decreased) is TRUE even when the 
     assert.equal(r.failure, null);
 });
 
-test('fix258: multi-item tossJunk requires every item to decrease; a failure classifies on ownOutput', () => {
+test('fix258/fix269: multi-item tossJunk counts partial progress as success (some semantics)', () => {
+    // fix269: changed from every() to some() — if at least one item that existed was discarded, that's progress.
+    // The old every() semantics caused the harness to loop on tossJunk (35/36 NO_EFFECT had actual "Discarded" output).
     const step = { action: 'tossJunk', items: [{ item: 'dirt', count: 10 }, { item: 'cobblestone', count: 10 }] };
     const before = st({ dirt: 40, cobblestone: 40 });
-    const after = st({ dirt: 30, cobblestone: 40 }); // cobblestone did not decrease
+    const after = st({ dirt: 30, cobblestone: 40 }); // dirt discarded, cobblestone stayed (maybe wasn't tossed, or was picked back up)
     const r = verify(step, before, after, {
         output: 'discard dirt:true cobblestone:false; walked away true\nAction output:\nPath not found',
         ownOutput: 'Discarded 10 dirt.',
     });
-    assert.equal(r.verdict, 'FALSE');
-    assert.notEqual(r.failure, 'NO_TARGET');
-    assert.equal(r.failure, classify('Discarded 10 dirt.'));
+    // fix269: partial progress (at least one item discarded) is now TRUE to avoid retry loops.
+    assert.equal(r.verdict, 'TRUE');
+    assert.equal(r.failure, null);
 });
 
 test('fix258: without ownOutput (legacy actions) verify still classifies on the full output', () => {

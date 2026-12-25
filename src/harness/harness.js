@@ -60,6 +60,9 @@ const BAN_MS = 10 * 60 * 1000;
 // re-picked for hours with that message while the bot never moved). The cooldown caps how fast a relocate can be
 // re-issued (the goal-parking logic then takes over), so an endlessly-bad area can't turn into a tight relocate loop.
 const REMEDY_COOLDOWN_MS = 5 * 60 * 1000;
+// fix269: deaths within this window after entering a hostile dimension (nether/end) are recorded in badLandings,
+// even if the initial scanStandArea passed. This catches deaths from lava/fire the bot walked into post-entry.
+const EARLY_DEATH_MS = 60 * 1000;
 const BAD_FOOD = new Set(['rotten_flesh', 'spider_eye', 'poisonous_potato', 'pufferfish', 'suspicious_stew', 'chorus_fruit']);
 const JUNK = new Set(['dirt', 'gravel', 'andesite', 'diorite', 'granite', 'tuff', 'cobbled_deepslate', 'rotten_flesh', 'wheat_seeds', 'netherrack', 'sand', 'red_sand', 'dandelion', 'poppy', 'short_grass', 'kelp', 'calcite', 'dripstone_block', 'pointed_dripstone', 'flint', 'sandstone', 'mud', 'clay_ball']);
 const FOOD_ANIMALS = ['cow', 'pig', 'sheep', 'chicken', 'rabbit', 'mooshroom'];
@@ -191,8 +194,34 @@ export class Harness {
         try { const b = bot.blockAt(seen.pos); lava = !!b && /lava/.test(b.name); } catch (e) {}
         this.mem.data.lastDeath = { t: Date.now(), pos: { x: Math.round(seen.pos.x), y: Math.round(seen.pos.y), z: Math.round(seen.pos.z) }, dim: seen.dim, inv: seen.inv, lava };
         this.mem.markDeath(seen.pos, seen.dim);   // fix246 R2: cluster deaths per spot (kill-zone distrust, see memory.js)
+
+        // fix269: if the bot died shortly after entering a hostile dimension (the_nether, the_end),
+        // record the portal landing column in badLandings so the portal is avoided on rebuild.
+        // This catches deaths that happen AFTER scanStandArea passed (e.g., the bot walked into lava
+        // 18s after entry). "Shortly after" = within EARLY_DEATH_MS of the dimension visit timestamp.
+        this._recordEarlyDimensionDeath(seen.dim, seen.pos);
+
         this.mem.save();
         console.log(`[harness] death recorded at ${this.mem.data.lastDeath.pos.x},${this.mem.data.lastDeath.pos.y},${this.mem.data.lastDeath.pos.z} (${seen.dim})${lava ? ' in lava' : ''}`);
+    }
+
+    // fix269: record an early death in a hostile dimension as a bad landing (even if scanStandArea passed).
+    _recordEarlyDimensionDeath(dim, pos) {
+        if (dim !== 'the_nether' && dim !== 'the_end') return;
+        const visited = this.mem.data.visited && this.mem.data.visited[dim];
+        if (!visited) return;
+        const entryTime = new Date(visited).getTime();
+        const now = Date.now();
+        if (now - entryTime > EARLY_DEATH_MS) return;
+        // The death happened shortly after entering this dimension — the portal landing is hazardous.
+        const landCol = world.portalColumnLanding(pos);
+        if (!landCol) return;
+        this.mem.data.badLandings = this.mem.data.badLandings || [];
+        if (!this.mem.data.badLandings.some(b => b.dim === dim && Math.hypot(b.x - landCol.x, b.z - landCol.z) < 8)) {
+            this.mem.data.badLandings.push({ x: landCol.x, z: landCol.z, dim });
+            if (this.mem.data.badLandings.length > 12) this.mem.data.badLandings.splice(0, this.mem.data.badLandings.length - 12);
+            console.log(`[harness] fix269: recorded bad landing at ${landCol.x},${landCol.z} (${dim}) — died ${Math.round((now - entryTime) / 1000)}s after entry`);
+        }
     }
 
     // ---- perception -------------------------------------------------------------------------------------------
@@ -342,18 +371,29 @@ export class Harness {
             }
         }
         if (state.emptySlots <= 2 || this.forceToss) {
-            this.forceToss = false;
-            // Toss a batch (hysteresis: up to >= 6 free slots), then walk away from the pile (live 22:50: tossing
-            // one stack at the bot's feet re-collected it next step, dirt/diorite forever).
-            const items = junkBatch(state.inv, Math.max(1, TOSS_TARGET_FREE - state.emptySlots));
-            if (items.length) return { step: { action: 'tossJunk', item: items[0].item, count: items[0].count, items, target: 'junk' }, why: `inventory nearly full (${state.emptySlots} free)` };
-            // fix264: no junk to toss — the inventory is full of kept items (ores, ingots, blocks). Deposit the
-            // surplus kept items into the nearest chest instead of failing the collect with INVENTORY_FULL. When no
-            // chest is within 32 blocks, keep the current behavior (the deposit step reports NO_TARGET) — never
-            // silently toss kept items.
-            if (state.emptySlots === 0) {
-                const dep = depositCandidates(state.inv, state.food, Object.keys(this.agent.bot.registry.foodsByName || {}));
-                if (dep.length) return { step: { action: 'depositChest', items: dep, target: 'chest' }, why: `inventory full of kept items (${state.emptySlots} free)` };
+            // fix269: defer non-urgent housekeeping (tossJunk/depositChest) in hostile dimensions right after entry.
+            // The bot should prioritize Nether/End survival (avoid lava, hunt blazes) over walking away to toss junk.
+            // This window matches EARLY_DEATH_MS: if death would record a bad landing, it's too early for housekeeping.
+            const inHostile = state.dim === 'the_nether' || state.dim === 'the_end';
+            const visitedAt = this.mem.data.visited && this.mem.data.visited[state.dim];
+            const entryAge = visitedAt ? Date.now() - new Date(visitedAt).getTime() : Infinity;
+            if (inHostile && entryAge < EARLY_DEATH_MS) {
+                // Recently entered a hostile dimension — skip housekeeping to let survival/progression take priority.
+                this.forceToss = true;   // retry next step after the grace period
+            } else {
+                this.forceToss = false;
+                // Toss a batch (hysteresis: up to >= 6 free slots), then walk away from the pile (live 22:50: tossing
+                // one stack at the bot's feet re-collected it next step, dirt/diorite forever).
+                const items = junkBatch(state.inv, Math.max(1, TOSS_TARGET_FREE - state.emptySlots));
+                if (items.length) return { step: { action: 'tossJunk', item: items[0].item, count: items[0].count, items, target: 'junk' }, why: `inventory nearly full (${state.emptySlots} free)` };
+                // fix264: no junk to toss — the inventory is full of kept items (ores, ingots, blocks). Deposit the
+                // surplus kept items into the nearest chest instead of failing the collect with INVENTORY_FULL. When no
+                // chest is within 32 blocks, keep the current behavior (the deposit step reports NO_TARGET) — never
+                // silently toss kept items.
+                if (state.emptySlots === 0) {
+                    const dep = depositCandidates(state.inv, state.food, Object.keys(this.agent.bot.registry.foodsByName || {}));
+                    if (dep.length) return { step: { action: 'depositChest', items: dep, target: 'chest' }, why: `inventory full of kept items (${state.emptySlots} free)` };
+                }
             }
         }
         return null;
