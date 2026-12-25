@@ -10,6 +10,10 @@ import { markPreconditionUnmet, markBlockOutOfRange, markEntityOutOfRange, isMob
 import { emptySlotsToFit, stackableCounts } from "../slot_room.js";
 import { itemSourceBlocks } from "../../utils/item_sources.js";
 import { headUnderwaterNow } from "../../utils/breath.js";
+import {
+    abortBotMotion, botAborted, interruptibleDig, interruptibleWaitTicks,
+    raceAbort, SWIM_SURFACE_MAX_MS,
+} from "../../utils/interrupt_guard.js";
 
 const blockPlaceDelay = settings.block_place_delay == null ? 0 : settings.block_place_delay;
 const useDelay = blockPlaceDelay > 0;
@@ -2007,13 +2011,23 @@ export async function goToGoal(bot, goal) {
     }
     
     try {
-        const nonDestructivePath = await bot.pathfinder.getPathTo(nonDestructiveMovements, goal, pathfind_timeout);
+        const nonDestructiveRace = await raceAbort(bot, bot.pathfinder.getPathTo(nonDestructiveMovements, goal, pathfind_timeout));
+        if (nonDestructiveRace.aborted || botAborted(bot)) {
+            log(bot, `FAILED: navigation cancelled (interrupted).`);
+            return false;
+        }
+        const nonDestructivePath = nonDestructiveRace.value;
         if (nonDestructivePath.status === 'success') {
             final_movements = nonDestructiveMovements;
             log(bot, `Found non-destructive path.`);
         }
         else {
-            const destructivePath = await bot.pathfinder.getPathTo(destructiveMovements, goal, pathfind_timeout);
+            const destructiveRace = await raceAbort(bot, bot.pathfinder.getPathTo(destructiveMovements, goal, pathfind_timeout));
+            if (destructiveRace.aborted || botAborted(bot)) {
+                log(bot, `FAILED: navigation cancelled (interrupted).`);
+                return false;
+            }
+            const destructivePath = destructiveRace.value;
             if (destructivePath.status === 'success') {
                 log(bot, `Found destructive path.`);
             }
@@ -2370,12 +2384,15 @@ async function digEscapeBlock(bot, block, key) {
             bot.setControlState('jump', false);
         }
         try {
-            await bot.dig(block, true);
+            await interruptibleDig(bot, block, true);
         } catch (err) {
             const aborted = /aborted/i.test(err && err.message ? err.message : String(err));
-            if (aborted && !bot.interrupt_code) {
+            // Retry only a spontaneous abort (mode tick / lookAt). Death, interrupt_code,
+            // and the self_preservation deadline must unwind immediately — a retry here
+            // re-entered bot.dig() after stop() and hung past the 10 s kill.
+            if (aborted && !botAborted(bot) && !bot.interrupt_code) {
                 log(bot, `Swim blocked: dig of ${block.name} at ${key} aborted; retrying once.`);
-                await bot.dig(block, true);
+                await interruptibleDig(bot, block, true);
             } else {
                 throw err;
             }
@@ -2388,7 +2405,7 @@ async function digEscapeBlock(bot, block, key) {
         bot._escapeDigging = false;
         // swimTowards holds jump (and forward when heading to a column). Re-assert jump
         // here; the caller restores forward after a successful escape dig.
-        if (typeof bot.setControlState === 'function') {
+        if (!botAborted(bot) && typeof bot.setControlState === 'function') {
             bot.setControlState('jump', true);
         }
     }
@@ -2453,7 +2470,7 @@ async function digOutTowards(bot, target, triedCells) {
             }
             return true;
         }
-        if (bot.interrupt_code) return false;
+        if (bot.interrupt_code || botAborted(bot)) return false;
     }
     return false;
 }
@@ -2488,6 +2505,7 @@ export async function swimTowards(bot, x = null, z = null, deadline = null) {
     const headSubmerged = !!(headNow && (headNow.name === 'water' || headNow.name === 'bubble_column' || headNow.isWaterlogged === true))
         || headUnderwaterNow(bot);
     // fix270: a waterlogged head still drains air even when isInWater is false (feet on a slab).
+    if (botAborted(bot)) return { reached: false, interrupted: true, rose: 0 };
     if (!bot.entity.isInWater && !headSubmerged) return { reached: true, rose: 0 };
     const cellOf = (p) => `${Math.floor(p.x)},${Math.floor(p.y)},${Math.floor(p.z)}`;
     const headFree = (p) => {
@@ -2509,7 +2527,7 @@ export async function swimTowards(bot, x = null, z = null, deadline = null) {
     let stuckTicks = 0;
     const triedCells = new Set(); // fix151: each walled cell is dug at most once per swim
     try {
-        while (!bot.interrupt_code) {
+        while (!bot.interrupt_code && !botAborted(bot)) {
             // fix197: bounded swim — a fleeing target that keeps entering new cells would
             // otherwise loop here forever; the caller decides when the chase is over.
             if (deadline !== null && Date.now() > deadline)
@@ -2534,7 +2552,10 @@ export async function swimTowards(bot, x = null, z = null, deadline = null) {
                 // arriving at the target column only counts once the head is clear of water
                 if (dist <= 1.5 && headFree(p)) return { reached: true, rose: p.y - startY };
                 // lookAt mid-dig aborts bot.dig() ("Digging aborted") while carving an escape.
-                if (!bot._escapeDigging) await bot.lookAt(new Vec3(x, p.y, z));
+                if (!bot._escapeDigging) {
+                    const looked = await raceAbort(bot, bot.lookAt(new Vec3(x, p.y, z)));
+                    if (looked.aborted || botAborted(bot)) break;
+                }
             } else {
                 // no column to aim for: done once the head cell is not water
                 if (headFree(p)) {
@@ -2542,7 +2563,7 @@ export async function swimTowards(bot, x = null, z = null, deadline = null) {
                 }
             }
             // one game second of swimming, then judge progress by cells entered
-            await bot.waitForTicks(20);
+            await interruptibleWaitTicks(bot, 20);
             const cell = cellOf(bot.entity.position);
             if (cell === lastCell) {
                 stuckTicks += 20;
@@ -2589,6 +2610,7 @@ export async function swimTowards(bot, x = null, z = null, deadline = null) {
     } finally {
         bot.setControlState('jump', false);
         bot.setControlState('forward', false);
+        if (botAborted(bot)) abortBotMotion(bot);
     }
 }
 
@@ -2603,9 +2625,13 @@ export async function swimToSurface(bot) {
     const prev = !!(bot && bot._surfaceRecovery);
     if (bot) bot._surfaceRecovery = true;
     try {
-        return await swimTowards(bot);
+        // Unbounded swimTowards can wander a flooded cave for minutes (live: 477 s
+        // self_preservation). Surface recovery always has a wall-clock deadline.
+        const cap = Number(bot && bot._swimSurfaceMaxMs) > 0 ? Number(bot._swimSurfaceMaxMs) : SWIM_SURFACE_MAX_MS;
+        return await swimTowards(bot, null, null, Date.now() + cap);
     } finally {
         if (bot) bot._surfaceRecovery = prev;
+        if (botAborted(bot)) abortBotMotion(bot);
     }
 }
 
@@ -3029,6 +3055,15 @@ export async function moveAway(bot, distance) {
      * @example
      * await skills.moveAway(bot, 8);
      **/
+    // Surfacing beats a dry-land retreat when the head is already underwater.
+    // Do not bail on interrupt_code here: cheat-mode moveAway still teleports, and
+    // shelter break-out (fix189) relies on that even after an interrupt.
+    if (!botAborted(bot) && (headUnderwaterNow(bot) || (bot.entity && bot.entity.isInWater && typeof bot.oxygenLevel === 'number' && bot.oxygenLevel < 18))) {
+        log(bot, 'Underwater: swimming up for air instead of pathfinding a retreat.');
+        try { bot.setControlState('jump', true); } catch (e) { /* mock bots */ }
+        try { await swimToSurface(bot); } catch (e) { /* jump assist still holds */ }
+        return false;
+    }
     const pos = bot.entity.position;
     let goal = new pf.goals.GoalNear(pos.x, pos.y, pos.z, distance);
     let inverted_goal = new pf.goals.GoalInvert(goal);
@@ -3065,12 +3100,12 @@ export async function moveAway(bot, distance) {
     if (!moved) {
         log(bot, `FAILED: could not move away from ${pos.floored()} — still at (${Math.floor(new_pos.x)}, ${Math.floor(new_pos.y)}, ${Math.floor(new_pos.z)}): no traversable route away from here.`);
         // fix276: pathfinder cannot swim. Sitting underwater after a failed retreat is a drown.
-        if (headUnderwaterNow(bot) || (bot.entity && bot.entity.isInWater)) {
+        if (!botAborted(bot) && (headUnderwaterNow(bot) || (bot.entity && bot.entity.isInWater))) {
             log(bot, 'Underwater with no retreat route: swimming up for air instead of giving up.');
             try { bot.setControlState('jump', true); } catch (e) { /* mock bots */ }
             try { await swimToSurface(bot); } catch (e) { /* jump assist still holds */ }
             const air = nearestBreathableColumn(bot, 4);
-            if (air && headUnderwaterNow(bot)) {
+            if (air && headUnderwaterNow(bot) && !botAborted(bot)) {
                 try { await swimTowards(bot, air.x, air.z, Date.now() + 4000); } catch (e) { /* bounded */ }
             }
         }

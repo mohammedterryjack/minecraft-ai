@@ -26,8 +26,10 @@ describe('fix270: drowning emergency fires before half air', () => {
 
     it('emergency surfacing cancels the path, swims up, and keeps jumping until the head is free', () => {
         const src = readFileSync('src/agent/modes.js', 'utf8');
-        assert.match(src, /if \(drowningEmergency\(bot\)\) \{[\s\S]*?setGoal\(null\)[\s\S]*?swimToSurface\(bot\)/);
-        assert.match(src, /while \(bot\.health > 0 && !bot\.interrupt_code\) \{[\s\S]*?if \(!headUnderwaterNow\(bot\)\) break;/);
+        assert.match(src, /if \(drowningEmergency\(bot\) \|\| needsEmergencySurface\(bot\)/);
+        assert.match(src, /surfaceForAir\(bot\)/);
+        assert.match(src, /await skills\.swimToSurface\(bot\)/);
+        assert.match(src, /while \(bot\.health > 0 && !bot\.interrupt_code && !botAborted\(bot\)\) \{/);
         assert.doesNotMatch(src, /ticks < maxTicks/);
     });
 

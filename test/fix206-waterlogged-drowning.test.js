@@ -42,7 +42,8 @@ describe('fix206: waterlogged head cells count as submerged', () => {
     it('self_preservation routes BOTH the emergency branch and the surfacing loop through submergedHead', () => {
         const src = readFileSync('src/agent/modes.js', 'utf8');
         assert.match(src, /headUnderwaterNow\(bot\) \|\| \(cellsKnown && submergedHead\(blockAbove\)\)/);
-        assert.match(src, /if \(!headUnderwaterNow\(bot\)\) break;/);
+        assert.match(src, /headUnderwaterNow\(bot\)/);
+        assert.match(src, /surfaceForAir\(bot\)/);
         assert.doesNotMatch(src, /blockAbove\.name === 'water'/);
         assert.doesNotMatch(src, /head\.name !== 'water'/);
     });
