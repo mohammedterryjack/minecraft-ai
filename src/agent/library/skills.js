@@ -5,7 +5,7 @@ import Move from 'mineflayer-pathfinder/lib/move.js';
 import Vec3 from 'vec3';
 import settings from "../../../settings.js";
 import { watchPathing, cellKey } from "../../utils/movement_model.js";
-import { findCarried } from "../../utils/carried.js";
+import { findCarried, carriedSlots } from "../../utils/carried.js";
 import { markPreconditionUnmet, markBlockOutOfRange, markEntityOutOfRange, isMobEntityName } from "../precondition.js";
 import { emptySlotsToFit, stackableCounts } from "../slot_room.js";
 import { itemSourceBlocks } from "../../utils/item_sources.js";
@@ -1580,16 +1580,94 @@ export async function equip(bot, itemName) {
     });
 }
 
-export async function discard(bot, itemName, num=-1) {
+// Tossed items spawn in the look direction. Facing a wall (or looking down) drops them
+// into the bot's pickup hitbox; after the 2 s player-drop delay they bounce back in and
+// the inventory count is unchanged (live: toss 1 cobbled_deepslate FALSE NO_EFFECT x3).
+const TOSS_YAWS = [0, Math.PI / 2, Math.PI, -Math.PI / 2];
+
+function cellOpenForToss(block) {
+    if (!block) return true;
+    if (block.boundingBox === 'empty') return true;
+    return /^(air|cave_air|void_air)$/.test(block.name);
+}
+
+function findDiscardItem(bot, itemName) {
+    const inv = bot && bot.inventory;
+    if (!inv) return null;
+    if (typeof inv.findInventoryItem === 'function') {
+        const found = inv.findInventoryItem(itemName);
+        if (found) return found;
+    }
+    // Same carried slots as getInventoryCounts (includes off-hand). findInventoryItem
+    // only searches 9-44, so a leftover stack counted as held could not be tossed.
+    try {
+        const carried = findCarried(bot, itemName);
+        if (carried) return carried;
+    } catch (e) { /* mock bots without inventory.slots */ }
+    if (typeof inv.items === 'function') {
+        return inv.items().find(i => i && i.name === itemName && i.count > 0) || null;
+    }
+    return null;
+}
+
+async function aimTossAway(bot) {
+    if (!bot || !bot.entity || !bot.entity.position) return;
+    const p = bot.entity.position;
+    let dx = 0, dz = -1, yaw = 0;
+    if (typeof bot.blockAt === 'function' && typeof p.offset === 'function') {
+        for (const candidate of TOSS_YAWS) {
+            const ox = Math.round(-Math.sin(candidate));
+            const oz = Math.round(-Math.cos(candidate));
+            const feet = bot.blockAt(p.offset(ox, 0, oz));
+            const head = bot.blockAt(p.offset(ox, 1, oz));
+            if (cellOpenForToss(feet) && cellOpenForToss(head)) {
+                dx = ox; dz = oz; yaw = candidate;
+                break;
+            }
+        }
+    }
+    const eye = typeof bot.entity.eyeHeight === 'number' ? bot.entity.eyeHeight : 1.62;
+    try {
+        if (typeof bot.lookAt === 'function' && typeof p.offset === 'function') {
+            // Slightly above horizontal so the drop clears the feet hitbox.
+            await bot.lookAt(p.offset(dx * 2, eye + 0.35, dz * 2), true);
+        } else if (typeof bot.look === 'function') {
+            await bot.look(yaw, -0.12, true);
+        }
+    } catch (e) { /* keep tossing even if look fails */ }
+}
+
+async function stepBackFromToss(bot) {
+    if (!bot || typeof bot.setControlState !== 'function') return;
+    try {
+        bot.setControlState('back', true);
+        await new Promise(r => setTimeout(r, 350));
+    } finally {
+        try { bot.setControlState('back', false); } catch (e) { /* mock bots */ }
+    }
+}
+
+async function tossInventoryCount(bot, item, count) {
+    // bot.toss transfers from inventoryStart..inventoryEnd and cannot reach the off-hand.
+    if (item && item.slot === 45 && count >= item.count && typeof bot.tossStack === 'function') {
+        await bot.tossStack(item);
+        return;
+    }
+    await bot.toss(item.type, null, count);
+}
+
+export async function discard(bot, itemName, num=-1, opts={}) {
     /**
      * Discard the given item.
      * @param {MinecraftBot} bot, reference to the minecraft bot.
      * @param {string} itemName, the item or block name to discard.
      * @param {number} num, the number of items to discard. Defaults to -1, which discards all items.
+     * @param {object} opts, { tossAway: false } keeps the current look (giveToPlayer).
      * @returns {Promise<boolean>} true if the item was discarded, false otherwise.
      * @example
      * await skills.discard(bot, "oak_log");
      **/
+    const tossAway = !opts || opts.tossAway !== false;
     // fix128: keep-floor. Generated free-up code emptied scarce items live:
     // discard("raw_iron",5) (mindcraft.log 77413) and discard("raw_iron",7) (line 98185) took
     // raw_iron to 0 while smeltFiveRawIron's measured consumeEvidence is 5. The keep-reserve
@@ -1600,7 +1678,11 @@ export async function discard(bot, itemName, num=-1) {
     // Voyager._publishItemKeeps() from verifiedConsumes evidence + pending-goal demand.
     if (bot.itemKeeps instanceof Map && bot.itemKeeps.has(itemName)) {
         let held = 0;
-        for (const it of bot.inventory.items()) if (it.name === itemName) held += it.count;
+        try {
+            for (const slot of carriedSlots(bot)) if (slot && slot.name === itemName) held += slot.count;
+        } catch (e) {
+            for (const it of bot.inventory.items()) if (it.name === itemName) held += it.count;
+        }
         // fix145: a keep reserve can only protect items that exist. With held=0 the floor
         // failed every free-up attempt with a lie ("keeping all 0 cobblestone: 218 reserved",
         // mindcraft.log 124110-124112) and PSN repair patched on the false reservation
@@ -1618,19 +1700,22 @@ export async function discard(bot, itemName, num=-1) {
             }
         }
     }
+    if (tossAway) await aimTossAway(bot);
     let discarded = 0;
     while (true) {
-        let item = bot.inventory.findInventoryItem(itemName);
+        let item = findDiscardItem(bot, itemName);
         if (!item) {
             break;
         }
         let to_discard = num === -1 ? item.count : Math.min(num - discarded, item.count);
-        await bot.toss(item.type, null, to_discard);
+        if (!(to_discard > 0)) break;
+        await tossInventoryCount(bot, item, to_discard);
         discarded += to_discard;
         if (num !== -1 && discarded >= num) {
             break;
         }
     }
+    if (tossAway && discarded > 0) await stepBackFromToss(bot);
     if (discarded === 0) {
         log(bot, `You do not have any ${itemName} to discard.`);
         return false;
@@ -1916,7 +2001,7 @@ export async function giveToPlayer(bot, itemType, username, num=1) {
     }
 
     await bot.lookAt(player.position);
-    if (await discard(bot, itemType, num)) {
+    if (await discard(bot, itemType, num, { tossAway: false })) {
         let given = false;
         bot.once('playerCollect', (collector, collected) => {
             console.log(collected.name);
@@ -1945,13 +2030,31 @@ function describeStall(v) {
     return `no ${v.kind} progress for ${Math.round(v.activeMs)}ms active, longer than all ${v.bound.n} completed ${v.kind} steps learned (longest ${Math.round(v.bound.max)}ms${v.kind === 'dig' ? ` over the game dig time, ${Math.round(v.bound.ms - v.bound.max)}ms here` : ''})`;
 }
 
-export async function goToGoal(bot, goal) {
+// Emergency fire/lava escape cannot spend 4 s + 4 s on destructive A* (live 25 Dec:
+// "Path not found, but attempting to navigate anyway using destructive movements" then
+// 8.06 s of burn damage to death). Callers pass this to fail fast into physical escape.
+export const EMERGENCY_GOTO = Object.freeze({
+    emergency: true,
+    allowDestructive: false,
+    pathfindTimeout: 1800,
+});
+
+function normalizeGotoOpts(opts) {
+    if (!opts || opts === true || typeof opts !== 'object') return {};
+    return opts;
+}
+
+export async function goToGoal(bot, goal, opts) {
     /**
      * Navigate to the given goal. Use doors and attempt minimally destructive movements.
      * @param {MinecraftBot} bot, reference to the minecraft bot.
      * @param {pf.goals.Goal} goal, the goal to navigate to.
+     * @param {object} opts, optional { emergency, allowDestructive, pathfindTimeout }.
      * @returns {Promise<boolean>} true if goal reached, false on failure/interrupt.
      **/
+    const gotoOpts = normalizeGotoOpts(opts);
+    const emergency = !!gotoOpts.emergency || gotoOpts.allowDestructive === false;
+    const allowDestructive = gotoOpts.allowDestructive !== false && !gotoOpts.emergency;
 
     // fix44: interrupt check with clean return and FAILED signal
     if (bot.interrupt_code) {
@@ -2004,7 +2107,9 @@ export async function goToGoal(bot, goal) {
 
     let final_movements = destructiveMovements;
 
-    const pathfind_timeout = 4000;
+    const pathfind_timeout = Number.isFinite(gotoOpts.pathfindTimeout)
+        ? gotoOpts.pathfindTimeout
+        : (emergency ? 1800 : 4000);
     if (bot.interrupt_code) {
         log(bot, `FAILED: navigation cancelled (interrupted).`);
         return false;
@@ -2020,6 +2125,13 @@ export async function goToGoal(bot, goal) {
         if (nonDestructivePath.status === 'success') {
             final_movements = nonDestructiveMovements;
             log(bot, `Found non-destructive path.`);
+        }
+        else if (!allowDestructive) {
+            // Timeout/partial/noPath: do not fall through to destructive A* or the
+            // "attempting anyway" goto. Emergency escape needs an immediate noPath.
+            const bp = bot.entity.position;
+            log(bot, `FAILED: no non-destructive path to the goal from (${Math.floor(bp.x)}, ${Math.floor(bp.y)}, ${Math.floor(bp.z)}) (${nonDestructivePath.status}); emergency escape will not dig or wait on destructive pathfinding.`);
+            return false;
         }
         else {
             const destructiveRace = await raceAbort(bot, bot.pathfinder.getPathTo(destructiveMovements, goal, pathfind_timeout));
@@ -2171,7 +2283,7 @@ export async function goToGoal(bot, goal) {
                 return false;
             }
             // long/complex path: hop via intermediate waypoints toward the goal, then retry
-            if (!/Took to long|No path|Timeout/i.test(String(err?.message)) || goal.x == null) {
+            if (!allowDestructive || !/Took to long|No path|Timeout/i.test(String(err?.message)) || goal.x == null) {
                 throw err;
             }
             
@@ -2707,7 +2819,7 @@ export async function pillarUp(bot, targetY) {
     return { climbed, ok: true };
 }
 
-export async function goToPosition(bot, x, y, z, min_distance=2) {
+export async function goToPosition(bot, x, y, z, min_distance=2, opts) {
     /**
      * Navigate to the given position.
      * @param {MinecraftBot} bot, reference to the minecraft bot.
@@ -2750,7 +2862,7 @@ export async function goToPosition(bot, x, y, z, min_distance=2) {
     
     try {
         // fix44: goToGoal now returns false on failure instead of always throwing
-        const reached = await goToGoal(bot, new pf.goals.GoalNear(x, y, z, min_distance));
+        const reached = await goToGoal(bot, new pf.goals.GoalNear(x, y, z, min_distance), opts);
         clearInterval(progressInterval);
         
         if (!reached) {
@@ -3046,7 +3158,7 @@ export async function followPlayer(bot, username, distance=4) {
 }
 
 
-export async function moveAway(bot, distance) {
+export async function moveAway(bot, distance, opts) {
     /**
      * Move away from current position in any direction.
      * @param {MinecraftBot} bot, reference to the minecraft bot.
@@ -3090,7 +3202,7 @@ export async function moveAway(bot, distance) {
     // Contract: true only if the bot ended at least 1 block from where it started.
     let reached = false;
     try {
-        reached = await goToGoal(bot, inverted_goal);
+        reached = await goToGoal(bot, inverted_goal, opts);
     } catch (err) {
         log(bot, `FAILED: move away errored: ${err?.message ?? err}`);
         return false;

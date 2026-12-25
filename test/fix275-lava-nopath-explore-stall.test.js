@@ -145,7 +145,12 @@ describe('fix275: lava/fire noPath must cycle ledges and use physical escape', (
         resetUnreachableEscapeCells();
         await escapeBurnHazard(bot, null, 'overworld');
         const leftover = nearestDrySafeCell(bot, 6);
-        assert.equal(leftover, null, 'both noPath ledges must be marked so the same cell is not retried');
+        // fix278: one tight non-destructive path, then physical escape. The failed
+        // ledge is marked; remaining ledges stay available instead of being burned
+        // on six destructive path searches.
+        assert.ok(leftover, 'physical escape must run after the first failed path instead of cycling every ledge');
+        assert.ok(!(leftover.x === first.x && leftover.y === first.y && leftover.z === first.z),
+            'the noPath cell must stay marked so it is not retried');
     });
 
     it('physical climb holds jump+forward toward a dry ledge', async () => {
