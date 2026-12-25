@@ -19,11 +19,52 @@ export function portalLayout(o) {
     return { obs, corners, interior, light: o.offset(1, 0, 0) };
 }
 
+function lastPlaceReason(bot) {
+    const lines = String(bot && bot.output || '').trim().split('\n');
+    for (let i = lines.length - 1; i >= 0; i--) {
+        const line = lines[i].replace(/\s+\[food[^\]]*\]\s*$/, '').trim();
+        if (/FAILED|Cannot place|Don't have|in the way|nothing to place|already at/i.test(line)) return line.slice(0, 180);
+    }
+    return '';
+}
+
 async function placeAt(bot, name, p) {
     const b = bot.blockAt(p);
-    if (b && b.name === name) return true;
+    if (b && b.name === name) return { ok: true, reason: '' };
     if (b && b.name !== 'air' && b.name !== 'cave_air' && b.name !== 'water' && b.name !== 'lava') await skills.breakBlockAt(bot, p.x, p.y, p.z);
-    return skills.placeBlock(bot, name, p.x, p.y, p.z, 'bottom');
+    const ok = await skills.placeBlock(bot, name, p.x, p.y, p.z, 'bottom');
+    const now = bot.blockAt(p);
+    if (ok || (now && now.name === name)) return { ok: true, reason: '' };
+    return { ok: false, reason: lastPlaceReason(bot) || `placeBlock returned false for ${name} at ${p.x},${p.y},${p.z}` };
+}
+
+// Standing spots around a portal frame: default front, other side, beside each pillar, and on
+// the bottom row (elevated) so upper-pillar faces sit below the eyes.
+export function portalStandSpots(o, sz) {
+    const spots = [
+        o.offset(1, 0, sz),
+        o.offset(2, 0, sz),
+        o.offset(1, 0, -sz),
+        o.offset(2, 0, -sz),
+        o.offset(0, 0, sz),
+        o.offset(3, 0, sz),
+        o.offset(1, 1, 0),
+        o.offset(2, 1, 0),
+        o.offset(3, 0, 0),
+        o.offset(0, 0, 0),
+    ];
+    const seen = new Set();
+    return spots.filter(p => {
+        const k = `${p.x},${p.y},${p.z}`;
+        if (seen.has(k)) return false;
+        seen.add(k);
+        return true;
+    });
+}
+
+async function reachStand(bot, stand) {
+    await skills.goToPosition(bot, stand.x + 0.5, stand.y, stand.z + 0.5, 0.8).catch(() => false);
+    return bot.entity.position.distanceTo(new Vec3(stand.x + 0.5, stand.y, stand.z + 0.5)) <= 3;
 }
 
 // The frame under construction (mem.data.portalSite): reused by the next attempt, and its obsidian is never mined back
@@ -103,9 +144,13 @@ export async function buildNetherPortal(bot, mem) {
     const o = site.o, L = portalLayout(o);
     mem.data.portalSite = { x: o.x, y: o.y, z: o.z, sz: site.sz, dim: dimOf(bot) }; mem.save && mem.save();
     setPortalSite(mem.data.portalSite);
-    const stand = o.offset(1, 0, site.sz);
-    await skills.goToPosition(bot, stand.x + 1, stand.y, stand.z + 0.5, 0.8).catch(() => false);
-    if (bot.entity.position.distanceTo(new Vec3(stand.x + 1, stand.y, stand.z + 0.5)) > 3) return { detail: `NO_PATH: could not reach the portal site stand spot ${stand}` };
+    const stands = portalStandSpots(o, site.sz);
+    let stood = false;
+    for (const stand of stands) {
+        if (await reachStand(bot, stand)) { stood = true; break; }
+        if (bot.interrupt_code) return { detail: 'interrupted' };
+    }
+    if (!stood) return { detail: `NO_PATH: could not reach the portal site stand spot ${stands[0]}` };
     if (bot.interrupt_code) return { detail: 'interrupted' };
     for (const p of L.interior) { const b = bot.blockAt(p); if (b && !/^(air|cave_air)$/.test(b.name)) await skills.breakBlockAt(bot, p.x, p.y, p.z); if (bot.interrupt_code) return { detail: 'interrupted' }; }
     // Bottom-up so every block has a support or neighbour to place against (a top corner placed first would float).
@@ -113,22 +158,44 @@ export async function buildNetherPortal(bot, mem) {
     // Several passes: a block that had nothing to build off in pass 1 often has a neighbour after it (live 05:20: top-left
     // corner failed, so the top obsidian next to it had no support and failed too; its right neighbour came later).
     // Corners are scaffolding only (a corner-less frame lights fine).
-    let failed = [];
-    let todo = plan;
-    for (let pass = 0; pass < 3 && todo.length; pass++) {
-        failed = [];
+    const placePass = async (todo) => {
+        const failed = [];
         const next = [];
         for (const it of todo) {
             const { p, name } = it;
-            const ok = await placeAt(bot, name, p).catch(() => false);
+            const r = await placeAt(bot, name, p).catch((e) => ({ ok: false, reason: String(e && e.message || e) }));
             const b = bot.blockAt(p);
-            if (!ok && !(b && b.name === name)) { failed.push(`${name}@${p.x},${p.y},${p.z}`); next.push(it); }
-            if (bot.interrupt_code) return { detail: `interrupted; failed ${failed.join(' ')}` };
+            if (!r.ok && !(b && b.name === name)) { failed.push(`${name}@${p.x},${p.y},${p.z}${r.reason ? ` (${r.reason})` : ''}`); next.push(it); }
+            if (bot.interrupt_code) return { interrupted: true, failed, next };
         }
-        if (next.length === todo.length) break;   // no progress
-        todo = next;
+        return { interrupted: false, failed, next };
+    };
+    let failed = [];
+    let todo = plan;
+    for (let pass = 0; pass < 3 && todo.length; pass++) {
+        const r = await placePass(todo);
+        failed = r.failed;
+        if (r.interrupted) return { detail: `interrupted; failed ${failed.join(' ')}` };
+        if (r.next.length === todo.length) break;   // no progress
+        todo = r.next;
     }
-    const missing = L.obs.filter(p => { const b = bot.blockAt(p); return !b || b.name !== 'obsidian'; });
+    // Live 24-25 Dec: the far-pillar cells at y+2/y+3 stayed empty from the default stand (click
+    // face above the eyes). Retry remaining cells from alternate stands, including an elevated
+    // stand on the bottom row, before declaring the frame incomplete.
+    let missing = L.obs.filter(p => { const b = bot.blockAt(p); return !b || b.name !== 'obsidian'; });
+    if (missing.length) {
+        for (const stand of stands.slice(1)) {
+            if (bot.interrupt_code) return { detail: `interrupted; failed ${failed.slice(0, 4).join(' ')}` };
+            if (!(await reachStand(bot, stand))) continue;
+            const retry = missing.map(p => ({ p, name: 'obsidian' }));
+            const r = await placePass(retry);
+            failed = r.failed;
+            if (r.interrupted) return { detail: `interrupted; failed ${failed.join(' ')}` };
+            missing = L.obs.filter(p => { const b = bot.blockAt(p); return !b || b.name !== 'obsidian'; });
+            if (!missing.length) break;
+        }
+    }
+    missing = L.obs.filter(p => { const b = bot.blockAt(p); return !b || b.name !== 'obsidian'; });
     if (missing.length) return { detail: `frame incomplete at ${o}: ${missing.length} obsidian missing; failed ${failed.slice(0, 4).join(' ')}` };
     const fs = bot.inventory.items().find(i => i.name === 'flint_and_steel');
     await bot.equip(fs, 'hand');

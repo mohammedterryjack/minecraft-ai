@@ -447,8 +447,13 @@ export class Harness {
         // build_nether_portal re-picked for hours with that message while the bot never moved).
         if (!goal && this._pendingRemedy) {
             const rm = this._pendingRemedy; this._pendingRemedy = null;
-            if (!this._remedyLast || Date.now() - this._remedyLast >= REMEDY_COOLDOWN_MS) {
+            // Cooldown stops a completed escape from becoming a tight relocate loop. A partial or
+            // interrupted escape is still in progress: chaining another remedy must not wait 300s
+            // (live 24-25 Dec: relocate 400 moved 199, cooldown skipped the follow-up, portal parked).
+            const incompleteEscape = this._lastRemedy && this._lastRemedy.completed === false;
+            if (!this._remedyLast || Date.now() - this._remedyLast >= REMEDY_COOLDOWN_MS || incompleteEscape) {
                 this._remedyLast = Date.now();
+                this._activeRemedy = rm;
                 step = { action: rm.action, target: rm.target || 'explore', dist: rm.dist, avoid: rm.avoid };
                 goal = { key: `remedy:${rm.action}`, item: rm.target };
                 why = `remedy after failed special: ${rm.why || rm.action}`;
@@ -554,6 +559,7 @@ export class Harness {
         this._pushRecent({ label, verdict: v.verdict, failure: v.failure, secs: Math.round(secs), by: this.lastBy, detail: String(detail || '').slice(0, 90), pos: state.pos ? state.pos.clone() : null });
         console.log(`[harness] VERIFY ${label}: ${v.verdict}${v.failure ? ' ' + v.failure : ''}${run.interrupted && run.interruptedBy ? ' by ' + String(run.interruptedBy.by || run.interruptedBy.kind || run.interruptedBy) : ''} gained ${v.gained} in ${secs.toFixed(1)}s; p=${this.mem.successRate(step.action, target).toFixed(2)}; ${detail}`);
         this.mem.logEvent('actions', { goal: goal.key, action: step.action, target, verdict: v.verdict, failure: v.failure, gained: v.gained, secs: Math.round(secs), pos: fmtPos(state.pos), detail, out });
+        this._recordRemedyOutcome(goal, step, state, after, run, v);
         // fix252 (idea-1 'stall check'): CROSS-STEP loop breaker for TRUE-but-pointless step chains. Per-step
         // breakers (edge ban after 2-3 FALSEs, find-repeat) only fire on FAILING chains; the live 7-8 Dec chain was
         // all-TRUE `relocate 120 blocks (explore)` hops (goal 'explore' repeating, ~30-50 blocks moved per hop, the
@@ -655,6 +661,24 @@ export class Harness {
         this.mem.save();
     }
 
+    // After a forced dead-zone remedy: record whether the escape finished. A relocate that
+    // stopped short or was interrupted re-queues the remaining distance so the next step
+    // continues the escape instead of retrying the failing special under the 300s cooldown.
+    _recordRemedyOutcome(goal, step, state, after, run, v) {
+        if (!goal || !String(goal.key || '').startsWith('remedy:')) return;
+        const moved = (state && state.pos && after && after.pos) ? state.pos.distanceTo(after.pos) : 0;
+        const want = step && step.dist || 0;
+        const interrupted = !!(run && (run.interrupted || run.timedout));
+        const relocateDone = step.action !== 'relocate' || moved >= Math.max(1, want * 0.9);
+        const completed = !interrupted && v && v.verdict === 'TRUE' && relocateDone;
+        this._lastRemedy = { completed, action: step.action, dist: want, moved, at: Date.now() };
+        if (!completed && this._activeRemedy) {
+            const remain = step.action === 'relocate' ? Math.max(80, Math.round((want || this._activeRemedy.dist || 400) - moved)) : (this._activeRemedy.dist || want);
+            this._pendingRemedy = { ...this._activeRemedy, dist: remain };
+            console.log(`[harness] remedy ${step.action} incomplete (moved ${Math.round(moved)}/${want || '?'}); chaining another escape (${remain} blocks)`);
+        }
+    }
+
     async _runSpecial(goal, state, why) {
         const bot = this.agent.bot;
         const sp = (this.opts.specials || SPECIALS)[goal.special];
@@ -679,7 +703,11 @@ export class Harness {
         if (!done) {
             const n = (this.goalFails.get(goal.key) || 0) + 1; this.goalFails.set(goal.key, n);
             if (remedy) this._pendingRemedy = remedy;
-            if (n >= 3) { this.parked.set(goal.key, Date.now() + PARK_MS); this.goalFails.delete(goal.key); this.mem.addNote(`${goal.special}: 3 tries failed (${detail})`); console.log(`[harness] goal ${goal.key} parked 15 min`); }
+            // Do not park the special while a dead-zone escape is still incomplete: the next
+            // step must be allowed to chain another relocate instead of sitting 15 min in place.
+            const escaping = this._lastRemedy && this._lastRemedy.completed === false;
+            if (n >= 3 && !escaping) { this.parked.set(goal.key, Date.now() + PARK_MS); this.goalFails.delete(goal.key); this.mem.addNote(`${goal.special}: 3 tries failed (${detail})`); console.log(`[harness] goal ${goal.key} parked 15 min`); }
+            else if (n >= 3 && escaping) { this.goalFails.set(goal.key, 2); console.log(`[harness] ${goal.special} still failing during an incomplete dead-zone escape; not parking`); }
         } else this.goalFails.delete(goal.key);
         this._status(goal, [label], label, verdict, detail);
         this.mem.save();
