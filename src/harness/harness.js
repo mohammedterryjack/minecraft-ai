@@ -240,20 +240,29 @@ export class Harness {
     // real inventory) and the LLM both know, and a recent drop pile within reach can be recovered.
     _recordDeath(bot) {
         const seen = this._lastSeen;
-        if (!seen) return;
+        // fix276: mineflayer emits 'death' while the entity is still at the death cell
+        // (health.js: emit before respawn). _lastSeen is only refreshed by snapshot(), which
+        // does not run while a mode/action is busy — live death 2 recorded y=43 from an
+        // earlier idle snapshot while the bot actually drowned at y=13.
+        const live = bot && bot.entity && bot.entity.position;
+        const liveOk = !!(live && Number.isFinite(live.x) && Number.isFinite(live.y) && Number.isFinite(live.z));
+        if (!liveOk && !seen) return;
+        const pos = liveOk ? live : seen.pos;
+        const dim = String((bot && bot.game && bot.game.dimension) || (seen && seen.dim) || 'overworld').replace('minecraft:', '');
+        const inv = (seen && seen.inv) || {};
         let lava = false;
-        try { const b = bot.blockAt(seen.pos); lava = !!b && /lava/.test(b.name); } catch (e) {}
-        this.mem.data.lastDeath = { t: Date.now(), pos: { x: Math.round(seen.pos.x), y: Math.round(seen.pos.y), z: Math.round(seen.pos.z) }, dim: seen.dim, inv: seen.inv, lava };
-        this.mem.markDeath(seen.pos, seen.dim);   // fix246 R2: cluster deaths per spot (kill-zone distrust, see memory.js)
+        try { const b = bot.blockAt(pos); lava = !!b && /lava/.test(b.name); } catch (e) {}
+        this.mem.data.lastDeath = { t: Date.now(), pos: { x: Math.round(pos.x), y: Math.round(pos.y), z: Math.round(pos.z) }, dim, inv, lava };
+        this.mem.markDeath(pos, dim);   // fix246 R2: cluster deaths per spot (kill-zone distrust, see memory.js)
 
         // fix269: if the bot died shortly after entering a hostile dimension (the_nether, the_end),
         // record the portal landing column in badLandings so the portal is avoided on rebuild.
         // This catches deaths that happen AFTER scanStandArea passed (e.g., the bot walked into lava
         // 18s after entry). "Shortly after" = within EARLY_DEATH_MS of the dimension visit timestamp.
-        this._recordEarlyDimensionDeath(seen.dim, seen.pos);
+        this._recordEarlyDimensionDeath(dim, pos);
 
         this.mem.save();
-        console.log(`[harness] death recorded at ${this.mem.data.lastDeath.pos.x},${this.mem.data.lastDeath.pos.y},${this.mem.data.lastDeath.pos.z} (${seen.dim})${lava ? ' in lava' : ''}`);
+        console.log(`[harness] death recorded at ${this.mem.data.lastDeath.pos.x},${this.mem.data.lastDeath.pos.y},${this.mem.data.lastDeath.pos.z} (${dim})${lava ? ' in lava' : ''}`);
     }
 
     // fix269: record an early death in a hostile dimension as a bad landing (even if scanStandArea passed).
@@ -313,7 +322,7 @@ export class Harness {
             pos: here.clone(),
             food: bot.food, health: bot.health,
             oxygen: typeof bot.oxygenLevel === 'number' ? bot.oxygenLevel : 20,
-            headInWater: (() => { try { const b = bot.blockAt(here.offset(0, 1.62, 0)); return !!b && (b.name === 'water' || b.name === 'bubble_column' || !!(b.getProperties && b.getProperties().waterlogged)); } catch (e) { return false; } })(),
+            headInWater: (() => { try { const eye = bot.blockAt(here.offset(0, 1.62, 0)); const head = bot.blockAt(here.offset(0, 1, 0)); const wet = (b) => !!b && (b.name === 'water' || b.name === 'bubble_column' || b.isWaterlogged === true || !!(b.getProperties && b.getProperties().waterlogged)); return wet(eye) || wet(head); } catch (e) { return false; } })(),
             time: bot.time ? bot.time.timeOfDay : 0,
             dim, scanMs,
             emptySlots: bot.inventory.emptySlotCount(),
@@ -957,7 +966,9 @@ export function interruptible(bot, fn, { poll = 200, grace = GRACE_MS } = {}) {
             if (!since) {
                 since = Date.now();
                 try { bot.pathfinder && bot.pathfinder.stop(); } catch (e) {}
-                try { bot.stopDigging && bot.stopDigging(); } catch (e) {}
+                const escapeDig = !!(bot._escapeDigging || bot._surfaceRecovery)
+                    && !(bot.entity && (bot.entity.isInLava || bot.entity.onFire));
+                if (!escapeDig) { try { bot.stopDigging && bot.stopDigging(); } catch (e) {} }
                 try { bot.clearControlStates && bot.clearControlStates(); } catch (e) {}
             } else if (Date.now() - since >= grace) {
                 work.catch(() => {});

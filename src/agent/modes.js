@@ -1,6 +1,7 @@
 import * as skills from './library/skills.js';
 import * as world from './library/world.js';
 import * as mc from '../utils/mcdata.js';
+import { blockHoldsBreath, headUnderwaterNow, inLavaOrFire } from '../utils/breath.js';
 import settings from './settings.js'
 import convoManager from './conversation.js';
 
@@ -359,6 +360,20 @@ export function isSurfaceRecoveryAction(label) {
     return /(?:^|:)surface(?:\s+air)?$/i.test(s) || /surface air/i.test(s) || /swimToSurface/i.test(s);
 }
 
+export function isSurfaceRecoveryRunning(agent) {
+    const bot = agent && agent.bot;
+    const label = String(agent && agent.actions && agent.actions.currentActionLabel || '');
+    return isSurfaceRecoveryAction(label) || !!(bot && bot._surfaceRecovery);
+}
+
+// fix276: jump-assist and refuse to interrupt while a surface/drown recovery is in flight.
+export function shouldHoldSurfaceRecovery(agent) {
+    const bot = agent && agent.bot;
+    if (!bot || !isSurfaceRecoveryRunning(agent)) return false;
+    if (inLavaOrFire(bot) || mc.isBurning(bot)) return false;
+    return headUnderwaterNow(bot);
+}
+
 // Place water at the feet by using the bucket on the block below (the bot's own cell
 // cannot be targeted — fix134). Nether water evaporates, so this is Overworld/End only.
 export async function douseWithWater(bot) {
@@ -445,9 +460,10 @@ export function drowningCritical(bot) {
 // (Kelp is NOT in that class: its blockstate has no waterlogged property — kelp cells replace
 // the water block, so the kelp deaths were plain-water submersion.)
 export function submergedHead(block) {
-    if (!block) return false;
-    return block.name === 'water' ? true : block.isWaterlogged === true;
+    return blockHoldsBreath(block);
 }
+
+export { headUnderwaterNow, blockHoldsBreath };
 
 async function say(agent, message) {
     agent.bot.modes.behavior_log += message + '\n';
@@ -497,17 +513,19 @@ const modes_list = [
             }
             if (bot.entity.onGround) this.fallStartY = bot.entity.position.y;
             else if (this.fallStartY == null) this.fallStartY = bot.entity.position.y;
-            // fix274: an active surface-air / drowning-recovery step must finish while the head is
-            // underwater. Interrupting it (live: VERIFY surface air INTERRUPTED by mode:self_preservation
-            // in 0.1s, head still under water) cancelled the only action that was getting air back.
-            const running = String(agent.actions && agent.actions.currentActionLabel || '');
-            if (cellsKnown && submergedHead(blockAbove) && isSurfaceRecoveryAction(running)) {
-                if (!bot.pathfinder.goal || (typeof bot.oxygenLevel === 'number' && bot.oxygenLevel < 16)) {
+            // fix274/fix276: an active surface-air / drowning-recovery step must finish while the
+            // head is underwater. Interrupting it (live: VERIFY surface air INTERRUPTED by
+            // mode:self_preservation in 0.1s, head still under water) cancelled the only action
+            // that was getting air back. Detect submersion the same way the harness does
+            // (eye cell, bubble columns, waterlogged) — feet+1 named 'water' missed live heads.
+            if (shouldHoldSurfaceRecovery(agent)) {
+                // Jumping mid-dig walks the escape target out of reach and aborts bot.dig().
+                if (!bot._escapeDigging && (!bot.pathfinder || !bot.pathfinder.goal || (typeof bot.oxygenLevel === 'number' && bot.oxygenLevel < 16))) {
                     bot.setControlState('jump', true);
                 }
                 return;
             }
-            if (cellsKnown && submergedHead(blockAbove)) {
+            if (headUnderwaterNow(bot) || (cellsKnown && submergedHead(blockAbove))) {
                 // fix120: emergency surfacing. The old assist below only helped when no path was
                 // running, so a pathfinder route across open water stayed submerged and drowned the
                 // bot (live 15 Nov 2026: death at -174,51,106 during a replayed goToNearestBlock,
@@ -523,13 +541,12 @@ const modes_list = [
                 // the head is in air — a tick cap would abort while still submerged.
                 if (drowningEmergency(bot)) {
                     execute(this, agent, async () => {
-                        bot.pathfinder.setGoal(null);
+                        if (bot.pathfinder && typeof bot.pathfinder.setGoal === 'function') bot.pathfinder.setGoal(null);
                         try { await skills.swimToSurface(bot); } catch (e) { /* jump loop below still runs */ }
                         // !bot.interrupt_code bounds the loop: with an interrupt set the wrapped
                         // waitForTicks resolves at once, so without it this would spin.
                         while (bot.health > 0 && !bot.interrupt_code) {
-                            const head = bot.blockAt(bot.entity.position.offset(0, 1, 0));
-                            if (!submergedHead(head)) break;
+                            if (!headUnderwaterNow(bot)) break;
                             bot.setControlState('jump', true);
                             await bot.waitForTicks(5);
                         }
@@ -629,6 +646,13 @@ const modes_list = [
             else if (mc.shouldDisengage(bot)) {
                 say(agent, 'I\'m dying!');
                 execute(this, agent, async () => {
+                    // fix276: pathfinder has no liquid moves. Underwater, moveAway reports
+                    // "no traversable route" and the bot sits until it drowns (live death 2).
+                    if (headUnderwaterNow(bot)) {
+                        try { await skills.swimToSurface(bot); } catch (e) { /* jump below */ }
+                        bot.setControlState('jump', true);
+                        return;
+                    }
                     await skills.moveAway(bot, 20);
                 });
             }
@@ -981,6 +1005,12 @@ export function judgeFruitless(mode, before, after) {
 }
 
 export async function execute(mode, agent, func, timeout=-1) {
+    // fix276: no mode may preempt surface-air / drown recovery while the head is underwater
+    // (unless burning/lava, which cannot happen with the head in water). The update() guard
+    // alone was not enough: a later branch (shouldDisengage → moveAway) still called execute.
+    if (shouldHoldSurfaceRecovery(agent)) {
+        return;
+    }
     if (agent.self_prompter.isActive())
         agent.self_prompter.stopLoop();
     let interrupted_action = agent.actions.currentActionLabel;
