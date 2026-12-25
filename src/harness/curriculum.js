@@ -24,8 +24,10 @@ export const LADDER = [
     { special: 'build_nether_portal', dim: 'overworld' },
     { special: 'enter_nether' },
     { item: 'blaze_rod', count: 7, dim: 'the_nether', consumable: true },
-    { item: 'ender_pearl', count: 12, consumable: true },
-    { item: 'ender_eye', count: 12, consumable: true },
+    // Pearls and eyes are overworld work: endermen are reliable at night, and a parked pearl/eye
+    // goal in the Nether used to block locate_stronghold so the bot never walked home.
+    { item: 'ender_pearl', count: 12, consumable: true, dim: 'overworld' },
+    { item: 'ender_eye', count: 12, consumable: true, dim: 'overworld' },
     { special: 'locate_stronghold', dim: 'overworld' },
     { special: 'activate_end_portal', dim: 'overworld' },
     { special: 'kill_ender_dragon', dim: 'the_end' },
@@ -61,7 +63,9 @@ export function ladderDone(entry, state) {
 export const SPECIAL_NEEDS = {
     build_nether_portal: { obsidian: 10, flint_and_steel: 1 },
     locate_stronghold: { ender_eye: 1 },
-    activate_end_portal: { ender_eye: 1 },   // frames may be pre-filled; the special itself reports a shortfall
+    // A stronghold portal has 12 frames. Requiring only 1 eye let locate_stronghold spend the
+    // stock, then activate placed a handful and failed "out of eyes" without reopening the craft.
+    activate_end_portal: { ender_eye: 12 },
 };
 export function unmetNeed(special, state) {
     const needs = SPECIAL_NEEDS[special];
