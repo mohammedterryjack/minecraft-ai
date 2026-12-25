@@ -37,8 +37,16 @@ export function verify(step, before, after, run) {
         case 'eat':
             ok = after.food > before.food || gain(step.item) < 0; break;
         case 'tossJunk':
-            // Verified after the walk-away: the tossed items must still be gone (not re-collected).
-            ok = (step.items || [{ item: step.item }]).every(i => gain(i.item) < 0); break;
+            // Verified after the walk-away: at least one tossed item must still be gone (not re-collected).
+            // Items that weren't in inventory before (before count === 0) are skipped — the step can't
+            // decrease what wasn't there. Success = at least one item that existed decreased.
+            // fix269: use some() (like depositChest) to avoid false NO_EFFECT when one item in a batch
+            // was already 0 or was re-collected; "at least one discarded" is progress.
+            {
+                const inStock = (step.items || [{ item: step.item }]).filter(i => (before.inv[i.item] || 0) > 0);
+                ok = inStock.length > 0 && inStock.some(i => gain(i.item) < 0);
+            }
+            break;
         case 'depositChest':
             // Verified after the deposit: at least one deposited item must be gone from the inventory (a chest
             // is finite, so a partially-full chest leaves later items behind — counting "made progress" as
