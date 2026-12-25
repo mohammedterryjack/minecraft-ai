@@ -533,7 +533,11 @@ const DIM_EXIT = { 'abh:void': 'sneak' };
 // two air/non-water cells above) within 12 blocks.
 export function headUnderWater(bot) {
     const b = bot.blockAt(bot.entity.position.offset(0, 1.62, 0));
-    return !!b && (b.name === 'water' || b.name === 'bubble_column' || !!(b.getProperties && b.getProperties().waterlogged));
+    if (b && (b.name === 'water' || b.name === 'bubble_column' || b.isWaterlogged === true
+        || !!(b.getProperties && b.getProperties().waterlogged))) return true;
+    const head = bot.blockAt(bot.entity.position.offset(0, 1, 0));
+    return !!(head && (head.name === 'water' || head.name === 'bubble_column' || head.isWaterlogged === true
+        || !!(head.getProperties && head.getProperties().waterlogged)));
 }
 export function nearestDryCell(bot, r = 12) {
     const p = bot.entity.position.floored();
@@ -552,14 +556,19 @@ export function nearestDryCell(bot, r = 12) {
 export async function actSurface(bot) {
     // fix270: jump-only surfacing failed under ceilings and in sealed columns (live 24 Dec drownings).
     // swimToSurface jumps and digs out; the jump loop then finishes any remaining submersion.
-    try { await skills.swimToSurface(bot); } catch (e) { /* jump loop below still runs */ }
-    const end = Date.now() + 8000;
+    bot._surfaceRecovery = true;
     try {
-        while (Date.now() < end && headUnderWater(bot) && !bot.interrupt_code) { bot.setControlState('jump', true); await sleepMs(150); }
-    } finally { bot.setControlState('jump', false); }
-    const dry = nearestDryCell(bot);
-    if (dry) await bounded(bot, skills.goToGoal(bot, new pf.goals.GoalBlock(dry.x, dry.y, dry.z)), 30000);
-    return { detail: `head ${headUnderWater(bot) ? 'still under water' : 'in air'}; ${dry ? 'went to dry cell ' + dry : 'no dry cell within 12'}` };
+        try { await skills.swimToSurface(bot); } catch (e) { /* jump loop below still runs */ }
+        const end = Date.now() + 8000;
+        try {
+            while (Date.now() < end && headUnderWater(bot) && !bot.interrupt_code) { bot.setControlState('jump', true); await sleepMs(150); }
+        } finally { bot.setControlState('jump', false); }
+        const dry = nearestDryCell(bot);
+        if (dry) await bounded(bot, skills.goToGoal(bot, new pf.goals.GoalBlock(dry.x, dry.y, dry.z)), 30000);
+        return { detail: `head ${headUnderWater(bot) ? 'still under water' : 'in air'}; ${dry ? 'went to dry cell ' + dry : 'no dry cell within 12'}` };
+    } finally {
+        bot._surfaceRecovery = false;
+    }
 }
 
 // Walk back to the death point and pick up the dropped items still lying there (they despawn 5 min after death).

@@ -293,7 +293,11 @@ export class Agent {
         // fix120: tell waits that poll no flag (bot.waitForTicks, see utils/interruptible_wait.js)
         // that the interrupt has arrived; the wrapped tick wait resolves on this event.
         this.bot.emit('interrupt_code_set');
-        this.bot.stopDigging();
+        // fix276: stopDigging() rejects the in-flight dig with "Digging aborted". An
+        // underwater escape dig for air must finish unless the bot is burning/in lava.
+        const escapeDig = !!(this.bot._escapeDigging || this.bot._surfaceRecovery)
+            && !(this.bot.entity && (this.bot.entity.isInLava || this.bot.entity.onFire));
+        if (!escapeDig) this.bot.stopDigging();
         this.bot.collectBlock.cancelTask();
         this.bot.pathfinder.stop();
         this.bot.pathfinder.setGoal(null); // rejects a pending goto at once (stop() waits for the next node)

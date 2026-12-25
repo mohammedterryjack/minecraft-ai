@@ -9,6 +9,7 @@ import { findCarried } from "../../utils/carried.js";
 import { markPreconditionUnmet, markBlockOutOfRange, markEntityOutOfRange, isMobEntityName } from "../precondition.js";
 import { emptySlotsToFit, stackableCounts } from "../slot_room.js";
 import { itemSourceBlocks } from "../../utils/item_sources.js";
+import { headUnderwaterNow } from "../../utils/breath.js";
 
 const blockPlaceDelay = settings.block_place_delay == null ? 0 : settings.block_place_delay;
 const useDelay = blockPlaceDelay > 0;
@@ -2302,43 +2303,157 @@ function startDoorInterval(bot) {
     return doorCheckInterval;
 }
 
+const ESCAPE_DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+const HARD_ESCAPE = /deepslate|obsidian|ancient_debris|reinforced_deepslate|netherite/;
+
+function escapeDigCost(bot, block) {
+    if (!block) return Infinity;
+    if (typeof bot.digTime === 'function') {
+        try {
+            const t = bot.digTime(block);
+            if (Number.isFinite(t)) return t;
+        } catch (e) { /* mock bots */ }
+    }
+    if (typeof block.hardness === 'number' && Number.isFinite(block.hardness)) return block.hardness;
+    if (HARD_ESCAPE.test(block.name || '')) return 50;
+    return 1.5;
+}
+
+function isHardEscapeBlock(block) {
+    if (!block) return false;
+    if (HARD_ESCAPE.test(block.name || '')) return true;
+    if (typeof block.hardness === 'number' && block.hardness >= 3) return true;
+    return false;
+}
+
+function cellBreathable(block) {
+    if (!block) return false;
+    if (block.name === 'air' || block.name === 'cave_air' || block.name === 'void_air') return true;
+    return false;
+}
+
+// Nearby column whose head cell is already air, or open sky water within a few blocks.
+export function nearestBreathableColumn(bot, range = 4) {
+    if (!bot || !bot.entity || typeof bot.blockAt !== 'function') return null;
+    const p = bot.entity.position;
+    const fx = Math.floor(p.x), fy = Math.floor(p.y), fz = Math.floor(p.z);
+    let best = null, bestD = Infinity;
+    for (let dx = -range; dx <= range; dx++) {
+        for (let dz = -range; dz <= range; dz++) {
+            if (dx === 0 && dz === 0) continue;
+            for (let dy = -1; dy <= 3; dy++) {
+                const x = fx + dx, y = fy + dy, z = fz + dz;
+                const feet = bot.blockAt(new Vec3(x, y, z));
+                const head = bot.blockAt(new Vec3(x, y + 1, z));
+                if (!feet || !head) continue;
+                const feetOk = feet.name === 'water' || feet.name === 'bubble_column' || cellBreathable(feet);
+                if (!feetOk || !cellBreathable(head)) continue;
+                const d = dx * dx + dz * dz + dy * dy;
+                if (d < bestD) {
+                    bestD = d;
+                    best = { x: x + 0.5, y, z: z + 0.5 };
+                }
+            }
+        }
+    }
+    return best;
+}
+
+async function digEscapeBlock(bot, block, key) {
+    log(bot, `Swim blocked: digging ${block.name} at ${key} to open a way out.`);
+    bot._escapeDigging = true;
+    try {
+        // Hold still so look/jump/mode ticks cannot walk the target out of reach mid-dig
+        // (live: "Swim blocked: digging deepslate" then "Digging aborted").
+        if (typeof bot.setControlState === 'function') {
+            bot.setControlState('forward', false);
+            bot.setControlState('jump', false);
+        }
+        try {
+            await bot.dig(block, true);
+        } catch (err) {
+            const aborted = /aborted/i.test(err && err.message ? err.message : String(err));
+            if (aborted && !bot.interrupt_code) {
+                log(bot, `Swim blocked: dig of ${block.name} at ${key} aborted; retrying once.`);
+                await bot.dig(block, true);
+            } else {
+                throw err;
+            }
+        }
+        return true;
+    } catch (err) {
+        log(bot, `Swim blocked: dig of ${block.name} at ${key} failed: ${err.message ?? err}`);
+        return false;
+    } finally {
+        bot._escapeDigging = false;
+        // swimTowards holds jump (and forward when heading to a column). Re-assert jump
+        // here; the caller restores forward after a successful escape dig.
+        if (typeof bot.setControlState === 'function') {
+            bot.setControlState('jump', true);
+        }
+    }
+}
+
 // fix151: a swim that stops entering cells is stopped by a block — the wall between the bot and
 // the target column, or a solid cap over the column. Break the first diggable one (any diggable
 // block opens by hand — fix150; mineflayer gates digging on block.diggable, lib/plugins/digging.js
 // canDigBlock). Candidates: forward at feet and head level toward the target (including the two
 // axis-aligned neighbours of a diagonal heading, because lookAt + forward jams on corner walls),
 // then the cap above the head and the shaft above it, bottom first.
+// fix276: rank by dig cost and, when the cap is deepslate/obsidian, carve a softer adjacent
+// 1x2 pocket instead of chewing the hard ceiling while drowning.
 async function digOutTowards(bot, target, triedCells) {
     const p = bot.entity.position;
     const feet = { x: Math.floor(p.x), y: Math.floor(p.y), z: Math.floor(p.z) };
-    const cands = [];
+    const raw = [];
     if (target) {
         const sx = Math.sign(target.x - p.x), sz = Math.sign(target.z - p.z);
         for (const [dx, dz] of [[sx, sz], [sx, 0], [0, sz]]) {
             if (!dx && !dz) continue;
-            cands.push([feet.x + dx, feet.y, feet.z + dz]);
-            cands.push([feet.x + dx, feet.y + 1, feet.z + dz]);
+            raw.push([feet.x + dx, feet.y, feet.z + dz]);
+            raw.push([feet.x + dx, feet.y + 1, feet.z + dz]);
         }
     }
-    for (const dy of [1, 2, 3]) cands.push([feet.x, feet.y + dy, feet.z]);
-    for (const [cx, cy, cz] of cands) {
+    for (const [dx, dz] of ESCAPE_DIRS) {
+        raw.push([feet.x + dx, feet.y, feet.z + dz]);
+        raw.push([feet.x + dx, feet.y + 1, feet.z + dz]);
+    }
+    for (const dy of [1, 2, 3]) raw.push([feet.x, feet.y + dy, feet.z]);
+
+    const overhead = bot.blockAt(new Vec3(feet.x, feet.y + 1, feet.z))
+        || bot.blockAt(new Vec3(feet.x, feet.y + 2, feet.z));
+    const preferSoft = isHardEscapeBlock(overhead);
+
+    const ranked = [];
+    const seen = new Set();
+    for (const [cx, cy, cz] of raw) {
         const key = `${cx},${cy},${cz}`;
-        if (triedCells.has(key)) continue;
-        triedCells.add(key);
+        if (seen.has(key) || triedCells.has(key)) continue;
+        seen.add(key);
         const b = bot.blockAt(new Vec3(cx, cy, cz));
-        if (!b || b.name === 'air' || b.name === 'water' || b.name === 'lava') continue;
+        if (!b || b.name === 'air' || b.name === 'water' || b.name === 'lava' || b.name === 'bubble_column') continue;
         if (!b.diggable) {
+            triedCells.add(key);
             log(bot, `Swim blocked by undiggable ${b.name} at ${key}.`);
             continue;
         }
-        log(bot, `Swim blocked: digging ${b.name} at ${key} to open a way out.`);
-        try {
-            await bot.dig(b, true);
-        } catch (err) {
-            log(bot, `Swim blocked: dig of ${b.name} at ${key} failed: ${err.message ?? err}`);
-            return false;
+        ranked.push({ key, block: b, cost: escapeDigCost(bot, b), hard: isHardEscapeBlock(b) });
+    }
+    ranked.sort((a, b) => {
+        if (preferSoft && a.hard !== b.hard) return a.hard ? 1 : -1;
+        return a.cost - b.cost;
+    });
+
+    for (const cand of ranked) {
+        triedCells.add(cand.key);
+        if (await digEscapeBlock(bot, cand.block, cand.key)) {
+            if (typeof bot.setControlState === 'function') {
+                bot.setControlState('jump', true);
+                if (target) bot.setControlState('forward', true);
+            }
+            return true;
         }
-        return true;
+        if (bot.interrupt_code) return false;
     }
     return false;
 }
@@ -2370,7 +2485,8 @@ export async function swimTowards(bot, x = null, z = null, deadline = null) {
     const hp = bot.entity.position;
     const headPos = typeof hp.offset === 'function' ? hp.offset(0, 1, 0) : { x: hp.x, y: hp.y + 1, z: hp.z };
     const headNow = typeof bot.blockAt === 'function' ? bot.blockAt(headPos) : null;
-    const headSubmerged = !!(headNow && (headNow.name === 'water' || headNow.name === 'bubble_column' || headNow.isWaterlogged === true));
+    const headSubmerged = !!(headNow && (headNow.name === 'water' || headNow.name === 'bubble_column' || headNow.isWaterlogged === true))
+        || headUnderwaterNow(bot);
     // fix270: a waterlogged head still drains air even when isInWater is false (feet on a slab).
     if (!bot.entity.isInWater && !headSubmerged) return { reached: true, rose: 0 };
     const cellOf = (p) => `${Math.floor(p.x)},${Math.floor(p.y)},${Math.floor(p.z)}`;
@@ -2379,11 +2495,12 @@ export async function swimTowards(bot, x = null, z = null, deadline = null) {
         const head = bot.blockAt(p.offset(0, 1, 0));
         // fix270: waterlogged heads and bubble columns drain air the same way plain water does
         // (fix206). A missing blockAt result stays "free" so existing swim mocks that return null
-        // on dry banks still complete (fix124).
-        if (!head) return true;
+        // on dry banks still complete (fix124). Eye-level water still counts as submerged even
+        // when the feet+1 cell is air (fix276).
+        if (!head) return !headUnderwaterNow(bot);
         if (head.name === 'water' || head.name === 'bubble_column') return false;
         if (head.isWaterlogged === true) return false;
-        return true;
+        return !headUnderwaterNow(bot);
     };
     const startY = bot.entity.position.y;
     bot.setControlState('jump', true);
@@ -2406,6 +2523,9 @@ export async function swimTowards(bot, x = null, z = null, deadline = null) {
                 const head = typeof bot.blockAt === 'function'
                     ? bot.blockAt(typeof p.offset === 'function' ? p.offset(0, 1, 0) : { x: p.x, y: p.y + 1, z: p.z })
                     : null;
+                // Plain-water heads while isInWater is false are treated as arrived — the
+                // fix124 bank mock reports water for a float position whose floor sits one
+                // cell short of the shore. Waterlogged / bubble heads still drain air.
                 const headStuck = !!(head && (head.name === 'bubble_column' || head.isWaterlogged === true));
                 if (!headStuck) return { reached: true, rose: p.y - startY };
             }
@@ -2413,7 +2533,8 @@ export async function swimTowards(bot, x = null, z = null, deadline = null) {
                 const dist = Math.hypot(x - p.x, z - p.z);
                 // arriving at the target column only counts once the head is clear of water
                 if (dist <= 1.5 && headFree(p)) return { reached: true, rose: p.y - startY };
-                await bot.lookAt(new Vec3(x, p.y, z));
+                // lookAt mid-dig aborts bot.dig() ("Digging aborted") while carving an escape.
+                if (!bot._escapeDigging) await bot.lookAt(new Vec3(x, p.y, z));
             } else {
                 // no column to aim for: done once the head cell is not water
                 if (headFree(p)) {
@@ -2430,9 +2551,32 @@ export async function swimTowards(bot, x = null, z = null, deadline = null) {
                 // diggable block opens by hand (fix150: canHarvest is drops, not breakability;
                 // mineflayer gates digging on block.diggable, lib/plugins/digging.js canDigBlock).
                 if (stuckTicks >= 40) {
+                    // fix276: a hard ceiling (deepslate/obsidian) is a drowning trap. Seek a
+                    // nearby air pocket / open-sky column before chewing the cap.
+                    if (!hasTarget) {
+                        const cap = typeof bot.blockAt === 'function'
+                            ? (bot.blockAt(bot.entity.position.offset(0, 2, 0)) || bot.blockAt(bot.entity.position.offset(0, 1, 0)))
+                            : null;
+                        if (isHardEscapeBlock(cap)) {
+                            const air = nearestBreathableColumn(bot, 4);
+                            if (air) {
+                                log(bot, `Swim blocked: seeking air pocket at ${Math.floor(air.x)},${Math.floor(air.y)},${Math.floor(air.z)}.`);
+                                const hop = await swimTowards(bot, air.x, air.z, Date.now() + 4000);
+                                if (hop && hop.reached) return { reached: true, rose: bot.entity.position.y - startY };
+                            }
+                        }
+                    }
                     if (await digOutTowards(bot, hasTarget ? { x, z } : null, triedCells)) {
                         stuckTicks = 0;
                         continue;
+                    }
+                    if (!hasTarget) {
+                        const air = nearestBreathableColumn(bot, 4);
+                        if (air) {
+                            log(bot, `Swim blocked: seeking air pocket at ${Math.floor(air.x)},${Math.floor(air.y)},${Math.floor(air.z)}.`);
+                            const hop = await swimTowards(bot, air.x, air.z, Date.now() + 4000);
+                            if (hop && hop.reached) return { reached: true, rose: bot.entity.position.y - startY };
+                        }
                     }
                     return { reached: false, blocked: true, rose: bot.entity.position.y - startY };
                 }
@@ -2448,7 +2592,7 @@ export async function swimTowards(bot, x = null, z = null, deadline = null) {
     }
 }
 
-export function swimToSurface(bot) {
+export async function swimToSurface(bot) {
     /**
      * Float straight up until the head clears the water (see swimTowards).
      * @param {MinecraftBot} bot, reference to the minecraft bot.
@@ -2456,7 +2600,13 @@ export function swimToSurface(bot) {
      * @example
      * const up = await skills.swimToSurface(bot);
      **/
-    return swimTowards(bot);
+    const prev = !!(bot && bot._surfaceRecovery);
+    if (bot) bot._surfaceRecovery = true;
+    try {
+        return await swimTowards(bot);
+    } finally {
+        if (bot) bot._surfaceRecovery = prev;
+    }
 }
 
 export async function pillarUp(bot, targetY) {
@@ -2914,6 +3064,16 @@ export async function moveAway(bot, distance) {
     const moved = reached && new_pos.distanceTo(pos) >= 1.0;
     if (!moved) {
         log(bot, `FAILED: could not move away from ${pos.floored()} — still at (${Math.floor(new_pos.x)}, ${Math.floor(new_pos.y)}, ${Math.floor(new_pos.z)}): no traversable route away from here.`);
+        // fix276: pathfinder cannot swim. Sitting underwater after a failed retreat is a drown.
+        if (headUnderwaterNow(bot) || (bot.entity && bot.entity.isInWater)) {
+            log(bot, 'Underwater with no retreat route: swimming up for air instead of giving up.');
+            try { bot.setControlState('jump', true); } catch (e) { /* mock bots */ }
+            try { await swimToSurface(bot); } catch (e) { /* jump assist still holds */ }
+            const air = nearestBreathableColumn(bot, 4);
+            if (air && headUnderwaterNow(bot)) {
+                try { await swimTowards(bot, air.x, air.z, Date.now() + 4000); } catch (e) { /* bounded */ }
+            }
+        }
         return false;
     }
     log(bot, `Moved away from ${pos.floored()} to ${new_pos.floored()}.`);
