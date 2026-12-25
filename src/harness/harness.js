@@ -38,6 +38,9 @@ const MIN_STEP_MS = 1500;
 // (explore)` (Dec 7-8 log: same label over and over, ~30-50 blocks moved each time, goal never advancing).
 // STALL_WINDOW = window length (steps); STALL_REPEAT = identical labels inside it that prove a spin loop;
 // STALE_JUMP = a position change larger than this DURING deciding means the world moved (teleport/knockback).
+//
+// fix270 (live 24 Dec: repeated `explore: STALL — repeated relocate 120 blocks 4x`): after a stall the
+// persistent relocate heading is rotated so the next explore does not walk the same blocked line.
 const STALL_WINDOW = 6, STALL_REPEAT = 4, STALE_JUMP = 64;
 
 const SPECIALS = {
@@ -322,7 +325,7 @@ export class Harness {
         if (state.dim && !VANILLA_DIMS.includes(state.dim)) return { step: { action: 'leaveDim', target: state.dim }, why: `in datapack dimension ${state.dim}` };
         // Breath: head under water and air running down -> get out of the water before anything else (drowning was the
         // most common death on 3-4 Dec; the old reflex only fires at half air and harness steps could cut it).
-        if (state.headInWater && state.oxygen < 16) return { step: { action: 'surface', target: 'air' }, why: `under water, air ${state.oxygen}/20` };
+        if (state.headInWater && state.oxygen < 18) return { step: { action: 'surface', target: 'air' }, why: `under water, air ${state.oxygen}/20` };
         const hostile = Object.values(bot.entities).find(e => e && e.name && HOSTILE.test(e.name) && e.position && e.position.distanceTo(bot.entity.position) < 8);
         if (state.health <= 6 && hostile) return { step: { action: 'retreat', target: hostile.name }, why: `health ${state.health}, ${hostile.name} near` };
         // Health only regenerates with food >= 18: when hurt, top up food so health comes back (live 01:35: health 4,
@@ -390,9 +393,14 @@ export class Harness {
                 // surplus kept items into the nearest chest instead of failing the collect with INVENTORY_FULL. When no
                 // chest is within 32 blocks, keep the current behavior (the deposit step reports NO_TARGET) — never
                 // silently toss kept items.
+                // fix270 (live 24 Dec: 5/5 depositChest failed with "no chest within 32"): check chest
+                // presence BEFORE proposing the action. The harness was proposing depositChest without
+                // verifying a chest was reachable, wasting turns on guaranteed failures.
                 if (state.emptySlots === 0) {
                     const dep = depositCandidates(state.inv, state.food, Object.keys(this.agent.bot.registry.foodsByName || {}));
-                    if (dep.length) return { step: { action: 'depositChest', items: dep, target: 'chest' }, why: `inventory full of kept items (${state.emptySlots} free)` };
+                    if (dep.length && chestInReach(this.agent.bot, state, 32)) {
+                        return { step: { action: 'depositChest', items: dep, target: 'chest' }, why: `inventory full of kept items (${state.emptySlots} free)` };
+                    }
                 }
             }
         }
@@ -564,6 +572,11 @@ export class Harness {
                 if (['relocate', 'equip'].includes(step.action) && repeats >= STALL_REPEAT) {
                     this.parked.set(goal.key, Date.now() + PARK_MS);
                     this.progressWindow.length = 0;
+                    // fix270: rotate the persistent relocate heading so the next explore after the
+                    // park does not walk the same blocked line that just stalled.
+                    if (step.action === 'relocate' && this.mem.data.relocateHeading != null) {
+                        this.mem.data.relocateHeading = (this.mem.data.relocateHeading + Math.PI / 2) % (Math.PI * 2);
+                    }
                     // the real escape lever: buildOptions hides this label while the stall block is active
                     const whyStall = `repeated ${label} ${repeats}x in ${w.length} steps (no progress toward any goal)`;
                     this.stallBlock = { label, reason: whyStall, until: Date.now() + PARK_MS };
@@ -772,6 +785,20 @@ export function depositCandidates(inv, food, foodNames) {
     }
     out.sort((a, b) => b.count - a.count);
     return out;
+}
+// fix270: depositChest is only worth proposing when a chest is actually within the same range
+// actDepositChest searches (32). Snapshot `present` covers the scan radius; a live findBlocks
+// search covers the rest. Missing findBlocks (sim bots) falls back to present/known.
+export function chestInReach(bot, state, range = 32) {
+    if (state && typeof state.present === 'function' && state.present('chest')) return true;
+    try {
+        if (bot && typeof bot.findBlocks === 'function') return !!world.getNearestBlock(bot, 'chest', range);
+    } catch (e) { return false; }
+    if (state && typeof state.known === 'function' && state.known('chest') && state.blocks) {
+        const v = state.blocks.get && state.blocks.get('chest');
+        if (v && v.d2 <= range * range) return true;
+    }
+    return false;
 }
 
 export function stepTarget(step) { return ['collect', 'fill', 'pour'].includes(step.action) ? step.block : (step.entity || step.item || step.target); }

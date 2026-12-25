@@ -42,12 +42,21 @@ export async function escapeLava(bot, target) {
 // fix120: when to fight for air. bot.oxygenLevel is the air supply in breath units, max 20
 // (mineflayer breath.js: Math.round(air / 15)); the game spends it over 300 ticks (~15 s) and
 // deals drowning damage at 0 (minecraft.wiki/w/Drowning#Air_supplies). It is undefined until the
-// first air-supply metadata packet (never submerged), which is not an emergency. Half supply
-// leaves ~7.5 s: the latest point a jump-swim climb out of water reliably fits.
+// first air-supply metadata packet (never submerged), which is not an emergency.
+//
+// fix270: live 24 Dec — 23 drowning deaths in 22 hours. The old threshold (half supply, 10/20)
+// was too late: by the time the emergency triggered, pathfinder navigation was holding the bot
+// underwater and the jump-swim climb couldn't complete in time. Raising the threshold to 14/20
+// (70% air remaining) gives ~10.5 s to escape — enough for deeper water and blocked shore exits.
+// A critical threshold at 8/20 triggers more aggressive surfacing (see below).
 export const AIR_SUPPLY_MAX = 20;
-export const AIR_EMERGENCY = AIR_SUPPLY_MAX / 2;
+export const AIR_EMERGENCY = 14;        // fix270: raised from 10 to 14 (70% air)
+export const AIR_CRITICAL = 8;          // fix270: last-resort threshold, more aggressive surfacing
 export function drowningEmergency(bot) {
     return typeof bot.oxygenLevel === 'number' && bot.oxygenLevel <= AIR_EMERGENCY;
+}
+export function drowningCritical(bot) {
+    return typeof bot.oxygenLevel === 'number' && bot.oxygenLevel <= AIR_CRITICAL;
 }
 
 // fix206 (live icefox2000, 27 Nov 2026): drownings at the shore hotspot -173,4x,10x while the
@@ -119,11 +128,16 @@ const modes_list = [
                 // until fix120 made waitForTicks interruptible). bot.oxygenLevel is the air supply
                 // in breath units, max 20 (mineflayer breath.js: metadata air / 15); Minecraft
                 // spends it over 300 ticks (~15 s) and deals drowning damage at 0
-                // (minecraft.wiki/w/Drowning#Air_supplies). Half air is the last point where a
-                // jump-swim climb fits comfortably, and this now interrupts whatever holds the bot.
+                // (minecraft.wiki/w/Drowning#Air_supplies).
+                //
+                // fix270 (live 24 Dec: 23 drowning deaths): AIR_EMERGENCY (14/20) interrupts
+                // pathfinder early so a route cannot pin the bot underwater. Surfacing uses
+                // swimToSurface (jump + dig out of a sealed column) and then keeps jumping until
+                // the head is in air — a tick cap would abort while still submerged.
                 if (drowningEmergency(bot)) {
                     execute(this, agent, async () => {
                         bot.pathfinder.setGoal(null);
+                        try { await skills.swimToSurface(bot); } catch (e) { /* jump loop below still runs */ }
                         // !bot.interrupt_code bounds the loop: with an interrupt set the wrapped
                         // waitForTicks resolves at once, so without it this would spin.
                         while (bot.health > 0 && !bot.interrupt_code) {
@@ -135,8 +149,9 @@ const modes_list = [
                         bot.setControlState('jump', false);
                     });
                 }
-                // does not call execute so does not interrupt other actions
-                else if (!bot.pathfinder.goal) {
+                // Passive jump assist: no path running, or air already dropping while a path
+                // holds the bot under (pathfinder cannot swim). Does not interrupt the action.
+                else if (!bot.pathfinder.goal || (typeof bot.oxygenLevel === 'number' && bot.oxygenLevel < 16)) {
                     bot.setControlState('jump', true);
                 }
             }

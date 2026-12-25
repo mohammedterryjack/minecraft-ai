@@ -107,18 +107,21 @@ describe('fix120 A: the drowning emergency fires at half air supply', async () =
     const { drowningEmergency, AIR_SUPPLY_MAX, AIR_EMERGENCY } = await import('../src/agent/modes.js');
     it('constants follow mineflayer breath.js (air metadata / 15, max 20)', () => {
         assert.strictEqual(AIR_SUPPLY_MAX, 20);
-        assert.strictEqual(AIR_EMERGENCY, 10);
+        // fix270 raised the emergency from half supply (10) to 14 so a path cannot hold the bot under.
+        assert.strictEqual(AIR_EMERGENCY, 14);
     });
-    it('undefined oxygen (never submerged) is not an emergency; <= half is', () => {
+    it('undefined oxygen (never submerged) is not an emergency; <= the emergency line is', () => {
         assert.strictEqual(drowningEmergency({}), false);
         assert.strictEqual(drowningEmergency({ oxygenLevel: 20 }), false);
-        assert.strictEqual(drowningEmergency({ oxygenLevel: 11 }), false);
+        assert.strictEqual(drowningEmergency({ oxygenLevel: 15 }), false);
+        assert.strictEqual(drowningEmergency({ oxygenLevel: 14 }), true);
         assert.strictEqual(drowningEmergency({ oxygenLevel: 10 }), true);
         assert.strictEqual(drowningEmergency({ oxygenLevel: 4 }), true);   // the live death path
     });
     it('the water branch surfaces via execute() even while a path holds the bot', () => {
         // the assist that skipped when a path was running must now be the else branch
-        assert.match(modes_src, /if \(drowningEmergency\(bot\)\) \{[\s\S]*?execute\(this, agent,[\s\S]*?setGoal\(null\)[\s\S]*?setControlState\('jump', true\)[\s\S]*?\}\s*\/\/ does not call execute so does not interrupt other actions\s*\n\s*else if \(!bot\.pathfinder\.goal\)/);
+        assert.match(modes_src, /if \(drowningEmergency\(bot\)\) \{[\s\S]*?execute\(this, agent,[\s\S]*?setGoal\(null\)[\s\S]*?setControlState\('jump', true\)/);
+        assert.match(modes_src, /else if \(!bot\.pathfinder\.goal \|\|/);
     });
 });
 
