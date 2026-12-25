@@ -313,13 +313,13 @@ export async function actTossJunk(bot, step) {
     const outAt = bot.output || '';
     for (const i of items) { res.push(`${i.item}:${await skills.discard(bot, i.item, i.count)}`); if (bot.interrupt_code) break; }
     const ownOutput = (bot.output || '').slice(outAt.length);
-    // The inventory update arrives after discard() resolves (bot.toss is a server round-trip). Wait for
-    // the removal to be reflected so the after-snapshot sees it (fix258: a stale after-snapshot made
-    // every toss look failed).
-    for (let i = 0; i < 20; i++) {
+    // discard() already looks into an open cell, tosses, and steps back. Wait only for the
+    // inventory packet — a 2 s stand-still let the drop (and nearby same-type drops from
+    // mining) re-enter the pickup hitbox, so toss 1 cobbled_deepslate verified NO_EFFECT.
+    for (let i = 0; i < 8; i++) {
         if (items.every(it => countOf(bot, it.item) < before[it.item] || before[it.item] === 0)) break;
         if (bot.interrupt_code) break;
-        await sleepMs(100);
+        await sleepMs(50);
     }
     // Walk away from the pile before the 2 s pickup delay ends, so it is not re-collected.
     const moved = await bounded(bot, walkAway(bot, 10), 15000);

@@ -178,10 +178,14 @@ export async function digEscapeExit(bot) {
     return false;
 }
 
+// fix278: emergency escape uses a tight non-destructive path only. A timeout/partial
+// must return immediately so physical climb/place/douse can run before burn death.
+const EMERGENCY_PATH = skills.EMERGENCY_GOTO || { emergency: true, allowDestructive: false, pathfindTimeout: 1800 };
+
 async function tryPathToLedge(bot, cell) {
     if (!cell || !canPathfind(bot) || botAborted(bot)) return false;
     try {
-        const ok = await skills.goToPosition(bot, cell.x, cell.y, cell.z, 0);
+        const ok = await skills.goToPosition(bot, cell.x, cell.y, cell.z, 0, EMERGENCY_PATH);
         if (ok && !stillEscapingHazard(bot)) return true;
         markEscapeCellUnreachable(cell);
         return false;
@@ -243,13 +247,15 @@ export async function escapeLava(bot, target) {
         abortBotMotion(bot);
         return !inLava();
     }
-    if (inLava()) await physicalHazardEscape(bot, target, bot.game && bot.game.dimension);
+    // Physical climb/place/douse applies to lava AND fire/magma edges. Live 25 Dec the
+    // bot burned to death adjacent to lava (not tagged inLava) while goToPosition dug.
+    if (inLava() || stillEscapingHazard(bot)) await physicalHazardEscape(bot, target, bot.game && bot.game.dimension);
     const dest = target || nextEscapeLedge(bot, target, bot.game && bot.game.dimension);
-    if (!botAborted(bot) && dest && bot.entity.position.distanceTo(dest) > 1.5 && !inLava()) {
-        try { await skills.goToPosition(bot, dest.x, dest.y, dest.z, 0); } catch {}
+    if (!botAborted(bot) && dest && bot.entity.position.distanceTo(dest) > 1.5 && !inLava() && !stillEscapingHazard(bot)) {
+        try { await skills.goToPosition(bot, dest.x, dest.y, dest.z, 0, EMERGENCY_PATH); } catch {}
     }
-    if (!inLava()) resetUnreachableEscapeCells();
-    return !inLava();
+    if (!inLava() && !stillEscapingHazard(bot)) resetUnreachableEscapeCells();
+    return !inLava() && !stillEscapingHazard(bot);
 }
 
 const HOT_CELL = /^(lava|fire|soul_fire)$/;
@@ -333,32 +339,33 @@ export function nearestDrySafeCell(bot, r = 12) {
 // Never used for residual afterburn on already-safe ground (that ping-ponged).
 export async function escapeBurnHazard(bot, lastSafe, lastSafeDim) {
     const candidates = listDrySafeCells(bot, 12);
-    for (const dry of candidates.slice(0, 6)) {
-        if (botAborted(bot)) return false;
-        if (await tryPathToLedge(bot, dry)) {
-            resetUnreachableEscapeCells();
-            return true;
-        }
-        if (!stillEscapingHazard(bot) && onDryNonBurningGround(bot)) {
-            resetUnreachableEscapeCells();
-            return true;
-        }
+    // One tight non-destructive attempt. Cycling destructive searches burned the
+    // live bot (HP 18→0 in 8 s) before physical escape could run.
+    const first = candidates[0] || null;
+    if (botAborted(bot)) return false;
+    if (first && await tryPathToLedge(bot, first)) {
+        resetUnreachableEscapeCells();
+        return true;
+    }
+    if (!stillEscapingHazard(bot) && onDryNonBurningGround(bot)) {
+        resetUnreachableEscapeCells();
+        return true;
     }
     const sameDim = lastSafeDim === (bot.game && bot.game.dimension);
-    if (sameDim && lastSafe && bot.entity.position.distanceTo(lastSafe) > 1.5) {
+    if (!first && sameDim && lastSafe && bot.entity.position.distanceTo(lastSafe) > 1.5) {
         if (await tryPathToLedge(bot, lastSafe)) {
             resetUnreachableEscapeCells();
             return true;
         }
     }
-    if (stillEscapingHazard(bot) || botInLava(bot)) {
+    if (stillEscapingHazard(bot) || botInLava(bot) || mc.isBurning(bot)) {
         if (await physicalHazardEscape(bot, lastSafe, lastSafeDim)) {
             resetUnreachableEscapeCells();
             return true;
         }
     }
     if (!botAborted(bot)) {
-        try { await skills.moveAway(bot, 8); } catch (e) { /* report via return */ }
+        try { await skills.moveAway(bot, 8, EMERGENCY_PATH); } catch (e) { /* report via return */ }
     }
     const safe = onDryNonBurningGround(bot);
     if (safe) resetUnreachableEscapeCells();
@@ -371,7 +378,7 @@ export async function seekNearbyWater(bot, range = WATER_SEEK_RANGE) {
     if (!water || !water.position) return false;
     const pos = water.position;
     try {
-        return !!(await skills.goToPosition(bot, pos.x, pos.y, pos.z, 0.2));
+        return !!(await skills.goToPosition(bot, pos.x, pos.y, pos.z, 0.2, EMERGENCY_PATH));
     } catch (e) {
         return false;
     }
