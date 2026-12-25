@@ -13,18 +13,207 @@ export function isSafeStand(bot, block, blockAbove) {
     return !!below && below.boundingBox === 'block' && !HOT.test(below.name);
 }
 
+const BUILDING_BLOCK = /^(cobblestone|dirt|netherrack|deepslate|cobbled_deepslate|andesite|diorite|granite|tuff|stone|blackstone|basalt|.+_planks)$/;
+const ESCAPE_DIRS = [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]];
+const CLIMB_BURST_MS = 800;
+const unreachableEscapeCells = new Set();
+
+function escapeCellKey(c) {
+    return `${Math.floor(c.x)},${Math.floor(c.y)},${Math.floor(c.z)}`;
+}
+
+export function resetUnreachableEscapeCells() {
+    unreachableEscapeCells.clear();
+}
+
+export function markEscapeCellUnreachable(c) {
+    if (c) unreachableEscapeCells.add(escapeCellKey(c));
+}
+
+function botInLava(bot) {
+    if (!bot || !bot.entity) return false;
+    if (bot.entity.isInLava) return true;
+    if (typeof bot.blockAt !== 'function') return false;
+    const a = bot.blockAt(bot.entity.position);
+    const b = bot.blockAt(bot.entity.position.offset(0, 1, 0));
+    return (a && a.name === 'lava') || (b && b.name === 'lava');
+}
+
+function stillEscapingHazard(bot) {
+    return botInLava(bot) || nearBurnHazard(bot);
+}
+
+function canPathfind(bot) {
+    return !!(bot && bot.pathfinder && typeof bot.pathfinder.getPathTo === 'function' && skills.goToPosition);
+}
+
+// Ranked dry ledges: lowest climb first, then nearest. 2-block headroom is already required
+// by cellIsDrySafe. Cells that previously returned noPath are skipped so escape cycles.
+export function listDrySafeCells(bot, r = 12) {
+    if (!bot || !bot.entity || typeof bot.blockAt !== 'function') return [];
+    const p = bot.entity.position.floored();
+    const out = [];
+    for (let dx = -r; dx <= r; dx++) for (let dz = -r; dz <= r; dz++) for (let dy = -2; dy <= 2; dy++) {
+        if (dx === 0 && dy === 0 && dz === 0) continue;
+        const c = p.offset(dx, dy, dz);
+        if (!cellIsDrySafe(bot, c)) continue;
+        if (unreachableEscapeCells.has(escapeCellKey(c))) continue;
+        const climb = Math.max(0, dy);
+        const dist = dx * dx + dz * dz + dy * dy;
+        out.push({ cell: c, climb, dist });
+    }
+    out.sort((a, b) => a.climb - b.climb || a.dist - b.dist);
+    return out.map(x => x.cell);
+}
+
+function nextEscapeLedge(bot, lastSafe, lastSafeDim) {
+    const ranked = listDrySafeCells(bot, 12);
+    if (ranked.length) return ranked[0];
+    const sameDim = lastSafeDim == null || lastSafeDim === (bot.game && bot.game.dimension);
+    if (sameDim && lastSafe && !unreachableEscapeCells.has(escapeCellKey(lastSafe))) return lastSafe;
+    return null;
+}
+
+export async function climbTowardLedge(bot, target, ms = CLIMB_BURST_MS) {
+    if (!bot || typeof bot.setControlState !== 'function') return !stillEscapingHazard(bot);
+    if (bot.pathfinder && typeof bot.pathfinder.setGoal === 'function') bot.pathfinder.setGoal(null);
+    const end = Date.now() + ms;
+    try {
+        while (Date.now() < end && bot.health > 0 && stillEscapingHazard(bot) && !bot.interrupt_code) {
+            if (target && typeof bot.lookAt === 'function') {
+                const aim = typeof target.offset === 'function' ? target.offset(0, 1.6, 0) : target;
+                try { await bot.lookAt(aim, true); } catch (e) { /* keep swimming */ }
+            }
+            bot.setControlState('forward', true);
+            bot.setControlState('sprint', true);
+            bot.setControlState('jump', true);
+            await new Promise(r => setTimeout(r, 100));
+        }
+    } finally {
+        bot.setControlState('forward', false);
+        bot.setControlState('sprint', false);
+        bot.setControlState('jump', false);
+    }
+    return !stillEscapingHazard(bot);
+}
+
+function heldBuildingBlock(bot) {
+    if (!bot || !bot.inventory) return null;
+    const items = typeof bot.inventory.items === 'function' ? bot.inventory.items() : [];
+    return items.find(it => it && BUILDING_BLOCK.test(it.name)) || null;
+}
+
+export async function placeEscapeBlock(bot) {
+    const item = heldBuildingBlock(bot);
+    if (!item || typeof skills.placeBlock !== 'function') return false;
+    const p = bot.entity.position.floored();
+    const tryPlace = async (x, y, z, face) => {
+        try { return !!(await skills.placeBlock(bot, item.name, x, y, z, face)); }
+        catch (e) { return false; }
+    };
+    // Overwrite an adjacent lava cell / plant a step against a neighbouring wall.
+    for (const [dx, , dz] of ESCAPE_DIRS) {
+        const adj = p.offset(dx, 0, dz);
+        const block = bot.blockAt(adj);
+        if (!block) continue;
+        if (block.name === 'lava' || block.name === 'air' || block.name === 'cave_air' || block.boundingBox === 'empty') {
+            if (await tryPlace(adj.x, adj.y, adj.z, 'side')) return true;
+        }
+    }
+    // Pillar: jump so the feet cell is free, then place under the bot if the floor is solid.
+    const below = bot.blockAt(p.offset(0, -1, 0));
+    if (below && below.boundingBox === 'block' && typeof bot.setControlState === 'function') {
+        bot.setControlState('jump', true);
+        await new Promise(r => setTimeout(r, 250));
+        const placed = await tryPlace(p.x, p.y, p.z, 'bottom');
+        bot.setControlState('jump', false);
+        if (placed) return true;
+    }
+    return false;
+}
+
+function lavaBehind(bot, cell, dx, dz) {
+    const beyond = cell.offset(dx, 0, dz);
+    const names = [
+        bot.blockAt(beyond),
+        bot.blockAt(beyond.offset(0, -1, 0)),
+        bot.blockAt(beyond.offset(0, 1, 0)),
+    ];
+    return names.some(b => b && (b.name === 'lava' || b.name === 'fire' || b.name === 'soul_fire'));
+}
+
+export async function digEscapeExit(bot) {
+    if (typeof skills.breakBlockAt !== 'function' && typeof bot.dig !== 'function') return false;
+    const p = bot.entity.position.floored();
+    for (const [dx, , dz] of ESCAPE_DIRS) {
+        for (const dy of [0, 1]) {
+            const cell = p.offset(dx, dy, dz);
+            const block = bot.blockAt(cell);
+            if (!block || block.boundingBox !== 'block' || block.diggable === false) continue;
+            if (/lava|fire|bedrock/.test(block.name)) continue;
+            if (lavaBehind(bot, cell, dx, dz)) continue;
+            try {
+                // Direct dig: emergency escape cannot wait on pathfinder/equip (lava kills in seconds).
+                if (typeof bot.dig === 'function') {
+                    await bot.dig(block);
+                    return true;
+                }
+                if (typeof skills.breakBlockAt === 'function') {
+                    if (await skills.breakBlockAt(bot, cell.x, cell.y, cell.z)) return true;
+                }
+            } catch (e) { /* try the next face */ }
+        }
+    }
+    return false;
+}
+
+async function tryPathToLedge(bot, cell) {
+    if (!cell || !canPathfind(bot)) return false;
+    try {
+        const ok = await skills.goToPosition(bot, cell.x, cell.y, cell.z, 0);
+        if (ok && !stillEscapingHazard(bot)) return true;
+        markEscapeCellUnreachable(cell);
+        return false;
+    } catch (e) {
+        markEscapeCellUnreachable(cell);
+        return false;
+    }
+}
+
+async function physicalHazardEscape(bot, lastSafe, lastSafeDim) {
+    const ledge = nextEscapeLedge(bot, lastSafe, lastSafeDim);
+    if (await climbTowardLedge(bot, ledge, CLIMB_BURST_MS)) return true;
+    // Cycle remaining ledges with short climb bursts instead of retrying one cell.
+    for (const cell of listDrySafeCells(bot, 12).slice(0, 3)) {
+        if (ledge && escapeCellKey(cell) === escapeCellKey(ledge)) continue;
+        if (await climbTowardLedge(bot, cell, CLIMB_BURST_MS)) return true;
+    }
+    if (!stillEscapingHazard(bot)) return true;
+    if (await placeEscapeBlock(bot)) {
+        const after = nextEscapeLedge(bot, lastSafe, lastSafeDim);
+        if (await climbTowardLedge(bot, after, CLIMB_BURST_MS)) return true;
+    }
+    if (!stillEscapingHazard(bot)) return true;
+    if (await digEscapeExit(bot)) {
+        const after = nextEscapeLedge(bot, lastSafe, lastSafeDim);
+        if (await climbTowardLedge(bot, after, CLIMB_BURST_MS)) return true;
+    }
+    return !stillEscapingHazard(bot);
+}
+
 // fix225: get out of lava toward the last safe cell: face it, sprint-jump-swim for up to 4 s (lava kills in ~5-8 s;
 // pathfinding from inside lava often finds no route). Without a known safe cell, swim up and forward.
+// fix275: cycle dry ledges and, when still in lava after the swim, use the physical climb/place/dig fallback.
 export async function escapeLava(bot, target) {
-    bot.pathfinder.setGoal(null);
-    const inLava = () => {
-        const a = bot.blockAt(bot.entity.position), b = bot.blockAt(bot.entity.position.offset(0, 1, 0));
-        return (a && a.name === 'lava') || (b && b.name === 'lava');
-    };
+    if (bot.pathfinder && typeof bot.pathfinder.setGoal === 'function') bot.pathfinder.setGoal(null);
+    const inLava = () => botInLava(bot);
     const end = Date.now() + 4000;
     try {
         while (Date.now() < end && bot.health > 0 && inLava()) {
-            if (target) await bot.lookAt(target.offset(0, 1.6, 0), true);
+            if (target && typeof bot.lookAt === 'function') {
+                const look = typeof target.offset === 'function' ? target.offset(0, 1.6, 0) : target;
+                try { await bot.lookAt(look, true); } catch (e) { /* keep swimming */ }
+            }
             bot.setControlState('forward', true);
             bot.setControlState('sprint', true);
             bot.setControlState('jump', true);
@@ -33,9 +222,13 @@ export async function escapeLava(bot, target) {
     } finally {
         bot.setControlState('forward', false); bot.setControlState('sprint', false); bot.setControlState('jump', false);
     }
-    if (target && bot.entity.position.distanceTo(target) > 1.5 && !inLava()) {
-        try { await skills.goToPosition(bot, target.x, target.y, target.z, 0); } catch {}
+    // Pathfinder often returns noPath from inside lava even when a ledge is one jump away.
+    if (inLava()) await physicalHazardEscape(bot, target, bot.game && bot.game.dimension);
+    const dest = target || nextEscapeLedge(bot, target, bot.game && bot.game.dimension);
+    if (dest && bot.entity.position.distanceTo(dest) > 1.5 && !inLava()) {
+        try { await skills.goToPosition(bot, dest.x, dest.y, dest.z, 0); } catch {}
     }
+    if (!inLava()) resetUnreachableEscapeCells();
     return !inLava();
 }
 
@@ -108,31 +301,45 @@ export function nearestDrySafeCell(bot, r = 12) {
         if (dx === 0 && dy === 0 && dz === 0) continue;
         const c = p.offset(dx, dy, dz);
         if (!cellIsDrySafe(bot, c)) continue;
+        if (unreachableEscapeCells.has(escapeCellKey(c))) continue;
         const d = dx * dx + dz * dz + dy * dy;
         if (d < bd) { bd = d; best = c; }
     }
     return best;
 }
 
-// Leave a burn hazard onto dry ground: prefer a nearby safe cell, then lastSafe, then a
-// bounded moveAway. Never used for residual afterburn on already-safe ground (that ping-ponged).
+// Leave a burn hazard onto dry ground: cycle nearby safe ledges (never retry a noPath cell),
+// then lastSafe, then physical climb/place/dig, then a bounded moveAway.
+// Never used for residual afterburn on already-safe ground (that ping-ponged).
 export async function escapeBurnHazard(bot, lastSafe, lastSafeDim) {
-    const dry = nearestDrySafeCell(bot, 12);
-    if (dry) {
-        try {
-            const ok = await skills.goToPosition(bot, dry.x, dry.y, dry.z, 0);
-            if (ok) return true;
-        } catch (e) { /* fall through */ }
+    const candidates = listDrySafeCells(bot, 12);
+    for (const dry of candidates.slice(0, 6)) {
+        if (await tryPathToLedge(bot, dry)) {
+            resetUnreachableEscapeCells();
+            return true;
+        }
+        if (!stillEscapingHazard(bot) && onDryNonBurningGround(bot)) {
+            resetUnreachableEscapeCells();
+            return true;
+        }
     }
     const sameDim = lastSafeDim === (bot.game && bot.game.dimension);
     if (sameDim && lastSafe && bot.entity.position.distanceTo(lastSafe) > 1.5) {
-        try {
-            const ok = await skills.goToPosition(bot, lastSafe.x, lastSafe.y, lastSafe.z, 0);
-            if (ok) return true;
-        } catch (e) { /* fall through */ }
+        if (await tryPathToLedge(bot, lastSafe)) {
+            resetUnreachableEscapeCells();
+            return true;
+        }
+    }
+    if (stillEscapingHazard(bot) || botInLava(bot)) {
+        if (await physicalHazardEscape(bot, lastSafe, lastSafeDim)) {
+            resetUnreachableEscapeCells();
+            return true;
+        }
     }
     try { await skills.moveAway(bot, 8); } catch (e) { /* report via return */ }
-    return onDryNonBurningGround(bot);
+    const safe = onDryNonBurningGround(bot);
+    if (safe) resetUnreachableEscapeCells();
+    return safe;
 }
 
 export async function seekNearbyWater(bot, range = WATER_SEEK_RANGE) {
@@ -370,7 +577,8 @@ const modes_list = [
                 // moveAway inverted back toward the previous cell. Seek reachable water first;
                 // escape onto dry ground only while still in/adjacent to the hazard; once already
                 // on dry non-burning ground with no water nearby, wait the afterburn out.
-                const inLava = cellsKnown && (block.name === 'lava' || blockAbove.name === 'lava');
+                const inLava = (cellsKnown && (block.name === 'lava' || blockAbove.name === 'lava'))
+                    || !!(bot.entity && bot.entity.isInLava);
                 if (inLava) {
                     say(agent, 'I\'m on fire!');
                     const sameDim = this.lastSafeDim === (bot.game && bot.game.dimension);
@@ -928,6 +1136,7 @@ export function resetModeRuntime() {
         if ('fallStartY' in mode) mode.fallStartY = null;
         if ('lastBurnFleeFrom' in mode) mode.lastBurnFleeFrom = null;
     }
+    resetUnreachableEscapeCells();
 }
 
 export function initModes(agent) {
