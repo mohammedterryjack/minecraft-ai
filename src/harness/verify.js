@@ -79,7 +79,10 @@ export function verify(step, before, after, run) {
         case 'leaveDim':
             ok = after.dim !== step.target; gained = ok ? 1 : 0; break;
         case 'relocate':
-            ok = !!(before.pos && after.pos && before.pos.distanceTo(after.pos) >= (step.dist || 100) / 3); gained = ok ? 1 : 0; break;
+            // fix270: a 120-block relocate that only moved ~40 blocks used to verify TRUE (dist/3),
+            // so the stall window filled with "successful" hops that never left the area. Require
+            // half the requested distance so a short hop is a real failure and the heading rotates.
+            ok = !!(before.pos && after.pos && before.pos.distanceTo(after.pos) >= (step.dist || 100) / 2); gained = ok ? 1 : 0; break;
         case 'shelter':
             // shelterNow reports whether it enclosed the bot; a false return or lost health is a real failure.
             ok = /shelterNow -> true/.test((run && run.output) || '') && after.health >= before.health; break;   // abandoned = not sheltered

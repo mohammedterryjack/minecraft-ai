@@ -82,9 +82,14 @@ export async function actFind(bot, step, mem) {
         }
     }
     // Fan out with growing hops (40, 60, 80, 100) so a blocked or barren direction does not end the search early.
+    // fix270: bound each hop so a stuck walk cannot burn the 4-minute find budget (live 24 Dec: 21 timeouts).
     for (let i = 0; i < 4 && !(await seenAsync()); i++) {
-        await exploreHop(bot, mem, 40 + 20 * i).catch(() => false);
+        const before = bot.entity.position.clone();
+        await bounded(bot, exploreHop(bot, mem, 40 + 20 * i), 40000).catch(() => false);
         if (bot.interrupt_code) break;
+        // A hop that did not leave the starting cell is a stuck move: skip the remaining longer hops
+        // on this search rather than retrying the same blocked ground until the action timeout.
+        if (bot.entity.position.distanceTo(before) < 4 && i >= 1) break;
     }
     return { detail: (await seenAsync()) ? 'found' : 'not found after exploring' };
 }
@@ -213,7 +218,10 @@ export async function actCollect(bot, step, gd) {
             if (items.length) await actTossJunk(bot, { items, item: items[0].item, count: items[0].count, target: 'junk' }).catch(() => {});
             if (bot.inventory.emptySlotCount() === 0) {
                 const dep = depositCandidates(inv, bot.food, Object.keys(bot.registry.foodsByName || {}));
-                if (dep.length) await actDepositChest(bot, { items: dep, target: 'chest' }).catch(() => {});
+                // fix270: skip the deposit attempt when no chest is in range (it would fail NO_TARGET).
+                let chest = null;
+                try { chest = world.getNearestBlock(bot, 'chest', 32); } catch (e) { chest = null; }
+                if (dep.length && chest) await actDepositChest(bot, { items: dep, target: 'chest' }).catch(() => {});
             }
         }
     }
@@ -510,6 +518,9 @@ export function nearestDryCell(bot, r = 12) {
     return best;
 }
 export async function actSurface(bot) {
+    // fix270: jump-only surfacing failed under ceilings and in sealed columns (live 24 Dec drownings).
+    // swimToSurface jumps and digs out; the jump loop then finishes any remaining submersion.
+    try { await skills.swimToSurface(bot); } catch (e) { /* jump loop below still runs */ }
     const end = Date.now() + 8000;
     try {
         while (Date.now() < end && headUnderWater(bot) && !bot.interrupt_code) { bot.setControlState('jump', true); await sleepMs(150); }
@@ -563,11 +574,28 @@ export async function actRelocate(bot, step, mem) {
         // fall back to the persistent heading so the step still walks one consistent straight line.
         heading = mem.data.relocateHeading == null ? (mem.data.relocateHeading = Math.random() * Math.PI * 2) : mem.data.relocateHeading;
     }
-    for (let i = 0; i < 3 && bot.entity.position.distanceTo(from) < (step.dist || 120); i++) {
-        await exploreHop(bot, mem, Math.round((step.dist || 120) / 2), heading).catch(() => false);
+    const want = step.dist || 120;
+    const hop = Math.round(want / 2);
+    const startHeading = heading;
+    for (let i = 0; i < 3 && bot.entity.position.distanceTo(from) < want; i++) {
+        const before = bot.entity.position.clone();
+        // fix270: bound each hop so a stuck path cannot burn the relocate budget, and rotate the
+        // heading after a hop that barely moved so the next hop (and the next relocate) does not
+        // repeat the same blocked 120-block line (live 24 Dec: STALL — repeated relocate 120 4x).
+        await bounded(bot, exploreHop(bot, mem, hop, heading), 45000).catch(() => false);
         if (bot.interrupt_code) break;
+        if (bot.entity.position.distanceTo(before) < 8) {
+            heading = (heading + Math.PI / 2) % (Math.PI * 2);
+            if (!avoid) mem.data.relocateHeading = heading;
+        }
     }
-    return { detail: `moved ${Math.round(bot.entity.position.distanceTo(from))} blocks` };
+    const moved = bot.entity.position.distanceTo(from);
+    // If every hop made progress but the net move is still short, rotate once so the next
+    // relocate does not retry the same line. Hop-level rotations already changed the heading.
+    if (!avoid && moved < want / 2 && heading === startHeading) {
+        mem.data.relocateHeading = (startHeading + Math.PI / 2) % (Math.PI * 2);
+    }
+    return { detail: `moved ${Math.round(moved)} blocks` };
 }
 
 // Pick up only useful drops near the bot (the step's own item or anything the harness keeps); junk stays on the floor.

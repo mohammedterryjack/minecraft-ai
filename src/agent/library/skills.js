@@ -554,8 +554,9 @@ export async function attackNearest(bot, mobType, kill=true) {
      * await skills.attackNearest(bot, "zombie", true);
      **/
     bot.modes.pause('cowardice');
-    if (AQUATIC_MOBS.includes(mobType))
-        bot.modes.pause('self_preservation'); // so it can go underwater. TODO: have an drowning mode so we don't turn off all self_preservation
+    // fix270: do not pause self_preservation for aquatic hunts. Pausing it disabled the drowning
+    // reflex, so a chase that stayed submerged ran the air supply to 0 (live 24 Dec: 23 drownings).
+    // The emergency surfacing branch interrupts the hunt once air is low; passive jump still helps.
     const mob = world.getNearbyEntities(bot, 24).find(entity => entity.name === mobType);
     if (mob) {
         return await attackEntity(bot, mob, kill);
@@ -2331,12 +2332,23 @@ export async function swimTowards(bot, x = null, z = null, deadline = null) {
      * const swim = await skills.swimTowards(bot, 12, -4);
      **/
     const hasTarget = Number.isFinite(x) && Number.isFinite(z);
-    if (!bot.entity.isInWater) return { reached: true, rose: 0 };
+    const hp = bot.entity.position;
+    const headPos = typeof hp.offset === 'function' ? hp.offset(0, 1, 0) : { x: hp.x, y: hp.y + 1, z: hp.z };
+    const headNow = typeof bot.blockAt === 'function' ? bot.blockAt(headPos) : null;
+    const headSubmerged = !!(headNow && (headNow.name === 'water' || headNow.name === 'bubble_column' || headNow.isWaterlogged === true));
+    // fix270: a waterlogged head still drains air even when isInWater is false (feet on a slab).
+    if (!bot.entity.isInWater && !headSubmerged) return { reached: true, rose: 0 };
     const cellOf = (p) => `${Math.floor(p.x)},${Math.floor(p.y)},${Math.floor(p.z)}`;
     const headFree = (p) => {
         if (typeof bot.blockAt !== 'function') return false;
         const head = bot.blockAt(p.offset(0, 1, 0));
-        return !head || head.name !== 'water';
+        // fix270: waterlogged heads and bubble columns drain air the same way plain water does
+        // (fix206). A missing blockAt result stays "free" so existing swim mocks that return null
+        // on dry banks still complete (fix124).
+        if (!head) return true;
+        if (head.name === 'water' || head.name === 'bubble_column') return false;
+        if (head.isWaterlogged === true) return false;
+        return true;
     };
     const startY = bot.entity.position.y;
     bot.setControlState('jump', true);
@@ -2351,8 +2363,16 @@ export async function swimTowards(bot, x = null, z = null, deadline = null) {
             if (deadline !== null && Date.now() > deadline)
                 return { reached: false, timedOut: true, rose: bot.entity.position.y - startY };
             const p = bot.entity.position;
+            // Out of the water: done, unless the head is still in a waterlogged block / bubble
+            // column (isInWater can be false with feet on a slab). Plain-water heads while
+            // isInWater is false are treated as arrived — the fix124 bank mock reports water
+            // for a float position whose floor sits one cell short of the shore.
             if (!bot.entity.isInWater) {
-                return { reached: true, rose: p.y - startY };
+                const head = typeof bot.blockAt === 'function'
+                    ? bot.blockAt(typeof p.offset === 'function' ? p.offset(0, 1, 0) : { x: p.x, y: p.y + 1, z: p.z })
+                    : null;
+                const headStuck = !!(head && (head.name === 'bubble_column' || head.isWaterlogged === true));
+                if (!headStuck) return { reached: true, rose: p.y - startY };
             }
             if (hasTarget) {
                 const dist = Math.hypot(x - p.x, z - p.z);
