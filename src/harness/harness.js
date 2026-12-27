@@ -132,6 +132,21 @@ function rotateLog(fp, max, keep) {
 
 const VANILLA_DIMS = ['overworld', 'the_nether', 'the_end'];
 
+// fix279: whether a pending dead-zone remedy should run this step. A complete escape waits out the
+// cooldown so the pending remedy is kept (not lost) until the cooldown clears; an incomplete escape
+// always chains so the escape never stalls mid-way.
+export function remedyShouldRun(lastRemedy, remedyLast, now = Date.now()) {
+    const incompleteEscape = lastRemedy && lastRemedy.completed === false;
+    return Boolean(!remedyLast || now - remedyLast >= REMEDY_COOLDOWN_MS || incompleteEscape);
+}
+
+// fix279: whether a stalled step chain should park its goal. Relocate/equip chains park (they have no
+// other loop breaker), but a dead-zone escape (remedy:*) may legitimately repeat its hops while the bot
+// walks out of the dead zone — parking it would trap the escape.
+export function stallShouldPark(step, goalKey, repeats) {
+    return ['relocate', 'equip'].includes(step && step.action) && repeats >= STALL_REPEAT && !String(goalKey || '').startsWith('remedy:');
+}
+
 export class Harness {
     // opts (tests/simulation): { actions, inventoryOf(bot), scan(bot), dir }
     constructor(agent, opts = {}) {
@@ -503,12 +518,12 @@ export class Harness {
         // step to escape the dead zone instead of re-picking the same failing special (live 13 Dec:
         // build_nether_portal re-picked for hours with that message while the bot never moved).
         if (!goal && this._pendingRemedy) {
-            const rm = this._pendingRemedy; this._pendingRemedy = null;
+            const rm = this._pendingRemedy;
             // Cooldown stops a completed escape from becoming a tight relocate loop. A partial or
             // interrupted escape is still in progress: chaining another remedy must not wait 300s
             // (live 24-25 Dec: relocate 400 moved 199, cooldown skipped the follow-up, portal parked).
-            const incompleteEscape = this._lastRemedy && this._lastRemedy.completed === false;
-            if (!this._remedyLast || Date.now() - this._remedyLast >= REMEDY_COOLDOWN_MS || incompleteEscape) {
+            if (remedyShouldRun(this._lastRemedy, this._remedyLast)) {
+                this._pendingRemedy = null; // consume only when the escape actually runs (fix279)
                 this._remedyLast = Date.now();
                 this._activeRemedy = rm;
                 step = { action: rm.action, target: rm.target || 'explore', dist: rm.dist, avoid: rm.avoid };
@@ -517,6 +532,8 @@ export class Harness {
                 forced = true;
                 console.log(`[harness] REMEDY ${rm.action} ${rm.dist} blocks -> ${rm.target || 'explore'} (no LLM) — ${rm.why || rm.action}`);
             } else {
+                // fix279: keep _pendingRemedy when the cooldown skips this step, so the dead-zone
+                // escape is not silently lost; it is retried on the next step once the cooldown clears.
                 console.log(`[harness] remedy for failed special skipped (cooldown < ${REMEDY_COOLDOWN_MS / 1000}s)`);
             }
         }
@@ -647,7 +664,10 @@ export class Harness {
                 const repeats = w.filter(l => l === label).length;
                 // Only progress-chase chains park here — parking a survival reflex (retreat/shelter) would take
                 // protection away from the bot; failing chains already end via the ban/goalFails breakers above.
-                if (['relocate', 'equip'].includes(step.action) && repeats >= STALL_REPEAT) {
+                // fix279: a dead-zone escape (remedy:relocate) may legitimately repeat its hops while
+                // the bot walks out of the dead zone; parking it would trap the escape, so exempt
+                // remedy: goals from the stall parker.
+                if (stallShouldPark(step, goal && goal.key, repeats)) {
                     this.parked.set(goal.key, Date.now() + PARK_MS);
                     this.progressWindow.length = 0;
                     // fix270: rotate the persistent relocate heading so the next explore after the
