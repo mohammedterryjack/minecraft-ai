@@ -81,9 +81,18 @@ export function portalColumnLanding(owPos) {
     // stays inside BAD_LANDING_R=48), floored toward -Infinity so negatives mirror cleanly.
     return { x: Math.floor(owPos.x / 8), z: Math.floor(owPos.z / 8) };
 }
+// fix279: canonical coordinate space for bad-landing records. The danger lives in the Nether, so
+// every landing is recorded in Nether coordinates: an overworld position maps to its portal
+// landing column (x/8, z/8); a position already in the Nether is used as-is. This keeps the
+// overworld-site check (landingBadNear) in the same space as the Nether-side records.
+export function normaliseLanding(pos, dimension) {
+    if (!pos) return null;
+    if (dimension === 'the_nether') return { x: Math.floor(pos.x), z: Math.floor(pos.z) };
+    return portalColumnLanding(pos);
+}
 export function landingBadNear(badList, owPos) {
     if (!Array.isArray(badList) || !badList.length || !owPos) return false;
-    const c = portalColumnLanding(owPos);
+    const c = normaliseLanding(owPos, 'overworld');
     return badList.some(b => b.dim === 'the_nether' && Math.hypot(c.x - b.x, c.z - b.z) <= BAD_LANDING_R);
 }
 

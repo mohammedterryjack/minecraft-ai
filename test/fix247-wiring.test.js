@@ -58,8 +58,11 @@ describe('fix247 usePortal arrival wiring', () => {
         assert.strictEqual(bot.game.dimension, 'minecraft:overworld', 'must flee back');
         assert.deepStrictEqual(mem.data.portals, {}, 'both portal entries forgotten — no re-entry');
         assert(mem.data.badLandings?.length === 1, `bad landing remembered: ${JSON.stringify(mem.data.badLandings)}`);
-        const col = world.portalColumnLanding({ x: 0.5, y: 40.5, z: 4.5 });
-        assert.deepStrictEqual({ x: mem.data.badLandings[0].x, z: mem.data.badLandings[0].z }, col, 'remembered as the nether landing COLUMN');
+        // fix279 part 2: the landing is remembered in Nether coordinates (the position the bot
+        // actually landed on), not the overworld->nether column (position/8) — the same space the
+        // overworld-site check (landingBadNear) compares against.
+        const col = world.normaliseLanding({ x: 0.5, y: 40.5, z: 4.5 }, 'the_nether');
+        assert.deepStrictEqual({ x: mem.data.badLandings[0].x, z: mem.data.badLandings[0].z }, col, 'remembered as the nether landing position');
         assert.strictEqual(mem.data.badLandings[0].dim, 'the_nether');
     }, { timeout: 120000 });
 });

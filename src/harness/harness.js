@@ -289,7 +289,7 @@ export class Harness {
         const now = Date.now();
         if (now - entryTime > EARLY_DEATH_MS) return;
         // The death happened shortly after entering this dimension — the portal landing is hazardous.
-        const landCol = world.portalColumnLanding(pos);
+        const landCol = world.normaliseLanding(pos, dim);
         if (!landCol) return;
         this.mem.data.badLandings = this.mem.data.badLandings || [];
         if (!this.mem.data.badLandings.some(b => b.dim === dim && Math.hypot(b.x - landCol.x, b.z - landCol.z) < 8)) {

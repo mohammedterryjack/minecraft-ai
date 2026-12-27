@@ -4,7 +4,7 @@
 import * as skills from '../agent/library/skills.js';
 import Vec3 from 'vec3';
 import { scanNearby } from './perception.js';
-import { scanStandArea, portalColumnLanding, landingBadNear } from '../agent/library/world.js';
+import { scanStandArea, landingBadNear, normaliseLanding } from '../agent/library/world.js';
 
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 const dimOf = (bot) => String(bot.game && bot.game.dimension || 'overworld').replace('minecraft:', '');
@@ -271,7 +271,7 @@ export async function usePortal(bot, mem, blockName = 'nether_portal') {
             // pair either way — a portal that lands you in lava must not stay "known" (live 4-5
             // Dec: the bot re-entered the SAME lava-lake portal ~45x).
             const landPos = bot.entity.position;
-            const landCol = to === 'the_nether' ? portalColumnLanding(landPos) : null;
+            const landCol = to === 'the_nether' ? normaliseLanding(landPos, to) : null;
             const m2 = await scanNearby(bot, { r: 24, dy: 12 });
             const back = m2.has(blockName) ? m2.get(blockName).pos : null;
             if (back) {
