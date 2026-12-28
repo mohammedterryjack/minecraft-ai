@@ -11,3 +11,10 @@ fix279 part 2 — dead-zone escape: raw-Nether landing coords
   record before/after counts.
 - Part 1 (remedy not lost/parked) is merged as PR #271; re-test with test/fix279-dead-zone-escape.test.js
   after part 2.
+- Deployed 27 Dec ~13:30 GMT: PR #272 merged (fast-forward to main, 73ffa598), bot kickstarted (pid 53207).
+  Post-deploy log tail: login/spawn OK, shelter-night + obsidian tasks executing via harness; no crash loop.
+  NOTE: at restart BOTH LLM endpoints timed out (primary Qwen3.8-Flash-Next @192.168.1.148:8090 and failover
+  Ternary-Bonsai @192.168.1.215:8081) — fix107 failover chain exhausted, harness DECIDE fell back to hint
+  correctly. If these timeouts persist across runs it is an infra issue (model servers), not a code issue.
+  Before/after counting for dead-zone escape (1750/1750 baseline) still owed next run: grep dead-zone/drown
+  occurrences in logs/mindcraft.log (always `| tail -n 30`) and compare.

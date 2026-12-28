@@ -259,3 +259,9 @@ Sim tests that cover the whole ladder: `node --test test/harness-*.test.js` (~5 
   89171/89178) now running the fix267 code. Clean boot verified: logged in, spawned, no `[exit]
   LOUD`/errors since boot. Live verify: relocate now moves 41/152/166 blocks (previously 3–8 -> crash)
   and the dead-zone loop no longer recurs.
+
+## Update 2026-12-27 ~15:05 GMT (fix279 part 2 deployed, PR #272, main = 73ffa598)
+- Deployed: fix279 part 2 (dimension-normalised bad-landing coords, commit 73ffa598, main = origin/main, PR #272) was MERGED but not deployed — icefox was still on the ~14h-old code (pid 11994) stuck in the overworld obsidian:10 / relocate loop (52 obsidian goals in the last 2000 lines).
+- Steps: full `npm test` green (1959 pass / 0 fail); `launchctl kickstart -k gui/501/com.mo.icefox` → new pid 54788, clean boot (brain=harness, decision=llm), old pids 53199/53207 terminated (143). Server (com.mo.minecraftserver), server configs, op, and S4ku24_Moonglich untouched.
+- Live verify (~6 min post-boot): no crash loop; 0 obsidian goals in the last 200 lines (was 52); bot fell/died at (-33,14,-256), respawned, then progressed the tech tree (stone_pickaxe → stone_axe → iron_pickaxe) with 8 VERIFY TRUE / 0 FALSE in the recent window.
+- Status: fix279 deployed AND live-verified — the obsidian/relocate dead-zone loop is gone. No further action needed.
