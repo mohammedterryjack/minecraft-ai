@@ -14,7 +14,7 @@ import { HarnessMemory } from './memory.js';
 import { nextLadderGoal, ladderDone, LADDER, NIGHT, entryKey } from './curriculum.js';
 import { ACTIONS, TIMEOUT_MIN, nearestBlock, nearestEntity, fluidSources, pourable } from './actions.js';
 import { verify } from './verify.js';
-import { buildOptions, decide, NO_EFFECT_MS } from './decide.js';
+import { buildOptions, decide, NO_EFFECT_MS, noEffectKey } from './decide.js';
 import { setPortalSite, framePlaced } from './specials.js';
 import settings from '../agent/settings.js';
 import { scanNearby } from './perception.js';
@@ -166,7 +166,7 @@ export class Harness {
         this.startedAt = Date.now();
         this.trace = [];           // verified steps toward the current goal (for macros)
         this.recent = [];          // last results shown to the LLM: { label, verdict, failure, secs, by }
-        this.noEffect = [];        // fix260: { label, t } of steps verified NO_EFFECT in the last NO_EFFECT_MS
+        this.noEffect = [];        // fix260/fix281: { label, key, t } of steps verified NO_EFFECT in the last NO_EFFECT_MS (key = count-free label)
         this.lastBy = 'planner';
         this.decision = opts.decision || settings.decision || 'llm';
         this.status = { goal: null, plan: [], action: null, verdict: null, note: 'booting' };
@@ -700,7 +700,9 @@ export class Harness {
             // fix260: record the label so buildOptions hides it for NO_EFFECT_MS (eat dried_kelp 10x with food
             // stuck at 16: the mode interrupt cancelled each eat, verify saw no change, and the LLM kept
             // re-picking it). The option returns after the window so a recovered action can still be retried.
-            this.noEffect.push({ label: stepLabel(step), t: Date.now() });
+            // fix281: also store the count-free key so a re-planned step with a different count
+            // ("toss 23 cobblestone" after "toss 22 cobblestone") is hidden too.
+            this.noEffect.push({ label, key: noEffectKey(label), t: Date.now() });
             console.log(`[harness] ${label} verified NO_EFFECT — hidden from options for ${Math.round(NO_EFFECT_MS / 60000)} min`);
         }
         if (v.verdict === 'TRUE') {

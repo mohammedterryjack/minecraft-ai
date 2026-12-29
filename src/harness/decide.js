@@ -68,6 +68,14 @@ const SPECIAL_EFFECT = {
     kill_ender_dragon: 'fight the ender dragon', enter_end: 'enter the end portal',
 };
 
+// fix281: NO_EFFECT labels carry counts ("toss 22 cobblestone"); when the step is re-planned with a
+// different count the label is new, so the exact-label guard (fix260) never hid it again (live 29 Dec:
+// 261 of the last 460 VERIFY lines were toss steps). Match on a count-free key (action verb +
+// item/target) so the same action is hidden regardless of the count; the label stays for logging.
+export function noEffectKey(label) {
+    return label.split(/\s+/).filter(t => !/^\d+$/.test(t)).join(' ');
+}
+
 // Options: [{ id, label, effect, p, hint, step } | { id, label, effect, p, hint, special, travelTo }], hint first.
 export function buildOptions(h, state, hint, { stepLabel, stepTarget }) {
     const out = [];
@@ -85,7 +93,9 @@ export function buildOptions(h, state, hint, { stepLabel, stepTarget }) {
         if (h.stallBlock && h.stallBlock.label === o.label && h.stallBlock.until > Date.now()) return;
         // fix260: skip labels verified NO_EFFECT in the last 5 min (the LLM keeps re-picking the same dead
         // action; after the window the option returns and can be retried).
-        if (h.noEffect && h.noEffect.some(e => e.label === o.label && Date.now() - e.t < NO_EFFECT_MS)) return;
+        // fix281: match by the count-free key, not the raw label, so "toss 22 cobblestone" also hides
+        // "toss 23 cobblestone".
+        if (h.noEffect && h.noEffect.some(e => e.key === noEffectKey(o.label) && Date.now() - e.t < NO_EFFECT_MS)) return;
         seen.add(o.label);
         out.push({ ...o, id: out.length + 1 });
     };
