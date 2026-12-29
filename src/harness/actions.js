@@ -322,7 +322,16 @@ export async function actTossJunk(bot, step) {
         await sleepMs(50);
     }
     // Walk away from the pile before the 2 s pickup delay ends, so it is not re-collected.
-    const moved = await bounded(bot, walkAway(bot, 10), 15000);
+    let moved = await bounded(bot, walkAway(bot, 10), 15000);
+    if (!moved) {
+        // fix280 fallback: boxed in (all four 10-block directions failed) — step 3 blocks behind the facing
+        // (the pile is in front, since the toss goes forward). Left as failed so the existing NO_EFFECT hide +
+        // 10-min edge ban keeps the harness from re-picking the same discard.
+        const p = bot.entity.position;
+        const ang = (bot.entity.yaw || 0) + Math.PI;
+        const fx = Math.round(p.x - Math.sin(ang) * 3), fz = Math.round(p.z - Math.cos(ang) * 3);
+        moved = await bounded(bot, skills.goToGoal(bot, new pf.goals.GoalNearXZ(fx, fz, 2)), 5000);
+    }
     return { detail: `discard ${res.join(' ')}; walked away ${moved}`, ownOutput };
 }
 
@@ -396,11 +405,21 @@ export async function progressBounded(bot, promise, ms, stallMs = HOP_STALL_MS, 
     }
 }
 
-async function walkAway(bot, dist) {
+// fix280: the old walk-away tried a single direction (behind the facing) with one pathfind, so any blocked
+// heading made it return false every time — the bot re-picked its own drop and tossJunk looped. Try the four
+// compass points at `dist`; the first one that actually moves the bot >=4 blocks from where it started wins.
+// `goToGoal` is injectable so tests can drive the per-direction outcome. No geometry cleverness.
+export async function walkAway(bot, dist, goToGoal = skills.goToGoal) {
     const p = bot.entity.position;
-    const ang = (bot.entity.yaw || 0) + Math.PI;   // behind the facing (tosses go forward)
-    const x = Math.round(p.x - Math.sin(ang) * dist), z = Math.round(p.z - Math.cos(ang) * dist);
-    return skills.goToGoal(bot, new pf.goals.GoalNearXZ(x, z, 3));
+    const startX = p.x, startZ = p.z;
+    const dirs = [{ dx: 0, dz: 1 }, { dx: 0, dz: -1 }, { dx: 1, dz: 0 }, { dx: -1, dz: 0 }];
+    for (const d of dirs) {
+        const x = Math.round(p.x + d.dx * dist);
+        const z = Math.round(p.z + d.dz * dist);
+        const ok = await goToGoal(bot, new pf.goals.GoalXZ(x, z));
+        if (ok && Math.hypot(bot.entity.position.x - startX, bot.entity.position.z - startZ) >= 4) return true;
+    }
+    return false;
 }
 
 // ---- fluids: fill a bucket at a source; pour water on lava sources (-> obsidian) ----
