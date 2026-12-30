@@ -190,6 +190,27 @@ export function lavaSideCells(bot, blockName) {
 
 const UNREACHABLE = new Map();   // "block@x,y,z" -> until
 export function markUnreachable(block, pos, ms = 10 * 60 * 1000) { UNREACHABLE.set(`${block}@${pos.x},${pos.y},${pos.z}`, { pos, until: Date.now() + ms }); }
+// fix284: ONE shared notion of "collectable <block>". collectExcludedCells is the exact set actCollect refuses to
+// mine (portal frame — never mine own frame; lava-side/lava-under — drop burns or lava floods; already-failed cells);
+// collectableCells = findBlocks minus that set. find/VERIFY counted ALL nearby blocks while collect could target none
+// of them (live 30 Dec: 20+ TRUE "pour water on lava ... 13 obsidian within 6" at a spot where every obsidian block
+// was frame/deep-lava-bound; goal obsidian:10 looped). Counting and collecting must agree, or VERIFY's TRUE is a lie.
+export function collectExcludedCells(bot, blockName) {
+    return [...(portalFrameCells(bot, blockName) || []), ...lavaSideCells(bot, blockName), ...unreachableCells(blockName)];
+}
+export function collectableCells(bot, blockName, radius = 64) {
+    if (!bot.findBlocks || !bot.registry || !bot.blockAt) return null;   // filter unavailable (mock worlds / no scan)
+    const b = bot.registry.blocksByName[blockName];
+    if (!b) return null;
+    const ex = new Set(collectExcludedCells(bot, blockName).map(p => `${p.x},${p.y},${p.z}`));
+    return bot.findBlocks({ matching: b.id, maxDistance: radius, count: 128 }).filter(p => !ex.has(`${p.x},${p.y},${p.z}`));
+}
+// -1 for fluids (never mined by collect; presence is enough) or when the scan/filter is unavailable; else the count.
+export function collectableCount(bot, blockName, radius = 64) {
+    if (blockName === 'water' || blockName === 'lava') return -1;
+    const c = collectableCells(bot, blockName, radius);
+    return c === null ? -1 : c.length;
+}
 export function unreachableCells(block) {
     const out = [];
     for (const [k, v] of UNREACHABLE) {
@@ -244,7 +265,9 @@ export async function actCollect(bot, step, gd) {
     let n = step.chance ? Math.ceil(step.count / step.chance) + 1 : step.count;
     if (/_log$/.test(step.item)) n = Math.max(n, 3);   // logs: collect a few at once (each tree trip is costly)
     if (step.item === 'cobblestone') n = Math.max(n, 3);
-    const exclude = [...(portalFrameCells(bot, target) || []), ...(target === 'obsidian' ? portalSiteCells() : []), ...lavaSideCells(bot, target), ...unreachableCells(target)];
+    // fix284: the exclude list and actFind/VERIFY's "N collectable obsidian" count come from ONE filter
+    // (collectExcludedCells): what find/pour can count is exactly what collect may mine.
+    const exclude = [...collectExcludedCells(bot, target), ...portalSiteCells()];
     // The block collectBlock will go for (nearest not excluded): if the step gains nothing, that block is skipped for
     // 10 min (live 02:45-02:52: "collect 1 obsidian" 4x on the same unreachable block, 90-100 s each, cut by unstuck).
     const first = nearestNotExcluded(bot, target, exclude);
@@ -516,8 +539,8 @@ export async function actPour(bot, step, mem) {
     const water = fluidSources(bot, 'water', 5)[0];
     if (water) await useBucketOn(bot, 'bucket', water, false).catch(() => false);
     await sleepMs(500);
-    const obs = bot.findBlocks({ matching: bot.registry.blocksByName.obsidian.id, maxDistance: 6, count: 20 }).length;
-    return { detail: `poured water on lava at ${target.position}; ${obs} obsidian within 6` };
+    const obs = collectableCount(bot, 'obsidian', 6);   // fix284: count only obsidian collect could actually mine
+    return { detail: `poured water on lava at ${target.position}; ${obs} collectable obsidian within 6${obs === 0 ? ' (none collectable — pour made no mineable progress)' : ''}` };
 }
 
 // A floor cell for casting: 2-3 blocks away on the bot's floor level, diggable, walled on 4 sides and floored with

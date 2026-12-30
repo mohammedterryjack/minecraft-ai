@@ -12,7 +12,7 @@ import { makeGameData } from './gamedata.js';
 import { Planner } from './planner.js';
 import { HarnessMemory } from './memory.js';
 import { nextLadderGoal, ladderDone, LADDER, NIGHT, entryKey } from './curriculum.js';
-import { ACTIONS, TIMEOUT_MIN, nearestBlock, nearestEntity, fluidSources, pourable } from './actions.js';
+import { ACTIONS, TIMEOUT_MIN, nearestBlock, nearestEntity, fluidSources, pourable, collectableCount } from './actions.js';
 import { verify } from './verify.js';
 import { buildOptions, decide, NO_EFFECT_MS, noEffectKey } from './decide.js';
 import { setPortalSite, framePlaced } from './specials.js';
@@ -351,6 +351,14 @@ export class Harness {
             sees: (kind, target) => kind === 'entity' ? ents.has(target) : (/_log$/.test(target) ? withinFamily(target, 48) : within(target, 48)),
         };
         st.gearNext = (() => { try { return gearToEquip(bot); } catch (e) { return null; } })();
+        // fix284: the ONLY way find/pour/collect count a block: cells that actCollect would refuse to mine
+        // (portal frame, lava-bound, previously-failed) are not "collectable" and no longer verify TRUE.
+        const collCache = new Map();
+        st.collectable = (name, rad = 48) => {
+            const k = `${name}@${rad}`;
+            if (!collCache.has(k)) { let v; try { v = collectableCount(bot, name, rad); } catch (e) { v = -1; } collCache.set(k, v); }
+            return collCache.get(k);
+        };
         let pl = null;
         st.pourableLava = () => { if (pl === null) { try { pl = fluidSources(bot, 'lava', 32).some(b => pourable(bot, b)); } catch (e) { pl = true; } } return pl; };
         st.framePlaced = framePlaced(bot);

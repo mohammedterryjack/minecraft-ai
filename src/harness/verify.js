@@ -28,8 +28,21 @@ export function verify(step, before, after, run) {
     switch (step.action) {
         case 'collect': case 'kill': case 'craft': case 'smelt': case 'fill':
             gained = gain(step.item); ok = gained > 0; break;
-        case 'find':
-            ok = !!after.sees(step.kind, step.target); gained = ok ? 1 : 0; break;
+        case 'find': {
+            // fix284: seeing the block is not progress if collect can never mine what it sees. When the snapshot
+            // can count COLLECTABLE targets (state.collectable — portal-frame/lava-bound/failed cells excluded,
+            // same filter as actCollect), a find over only non-collectable blocks is FALSE NO_TARGET (falls
+            // through to the timeout/interrupt handling below), so repeat visits to one spot feed the fail
+            // counters, the edge ban and the goal park (live 30 Dec: find obsidian TRUE'd ~20x walking the bot
+            // back to its own portal frame and one under-water block).
+            let counted = false;
+            if (step.kind !== 'entity' && after.collectable) {
+                const c = after.collectable(step.target, 48);
+                if (c !== -1) { ok = c > 0; gained = ok ? 1 : 0; counted = true; }
+            }
+            if (!counted) { ok = !!after.sees(step.kind, step.target); gained = ok ? 1 : 0; }
+            break;
+        }
         case 'hunt':
             // fix248: TRUE only while the FRESH scan still sees the mob (hunt ends on "spotted"; the chain then
             // re-plans and kill <mob> runs). An empty hunt gives up FALSE NO_TARGET, never PATH_FAIL.
@@ -53,8 +66,19 @@ export function verify(step, before, after, run) {
             // success avoids a retry loop, while a fully-blocked chest deposits nothing and fails loudly).
             ok = (step.items || [{ item: step.item }]).some(i => gain(i.item) < 0); break;
         case 'cast':
-        case 'pour':
-            ok = !!(after.sees && after.sees('block', 'obsidian')); gained = ok ? 1 : 0; break;
+        case 'pour': {
+            // fix284: a pour that creates no COLLECTABLE obsidian is a wasted bucket, not a success. Old rule
+            // (any obsidian within 48 -> TRUE, gained synthesised as 1) verified TRUE ~20x in a row on 30 Dec
+            // while collect kept failing NO_TARGET — the obsidian was all portal frame / lava-bound. TRUE now
+            // requires the collectable-obsidian count within 6 to RISE (same exclusion filter as actCollect);
+            // a flat/empty count is FALSE NO_EFFECT (falls through when the count is unavailable = -1).
+            const c0 = before.collectable ? before.collectable('obsidian', 6) : -1;
+            const c1 = after.collectable ? after.collectable('obsidian', 6) : -1;
+            if (c0 === -1 || c1 === -1) { ok = !!(after.sees && after.sees('block', 'obsidian')); gained = ok ? 1 : 0; break; }
+            gained = Math.max(0, c1 - c0);
+            ok = c1 > c0;
+            break;
+        }
         case 'equip':
             // Verified by the slot, not the text: the item is no longer in gearToEquip's list (worn).
             ok = !!(after.gearNext !== undefined && after.gearNext !== step.item); break;
