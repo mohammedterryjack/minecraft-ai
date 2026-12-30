@@ -22,9 +22,9 @@ test('fix279 part 2: landingBadNear flags a site whose nether landing column is 
     const badList = [{ x: 100, z: 200, dim: 'the_nether' }];
     assert.equal(landingBadNear(badList, { x: 800, z: 1600 }), true, 'same nether landing column is flagged');
 
-    // A site whose Nether landing column is far away (distance ~55.9 > BAD_LANDING_R=48) is fine.
+    // A site whose Nether landing column is far away (distance ~55.9 > BAD_LANDING_R=24) is fine.
     assert.equal(landingBadNear(badList, { x: 1000, z: 2000 }), false, 'distant nether landing column is allowed');
-    assert.ok(BAD_LANDING_R === 48);
+    assert.ok(BAD_LANDING_R === 24, 'fix283: exclusion radius shrunk 48 -> 24 (Nether units)');
 });
 
 test('fix279 part 2: landingBadNear ignores non-nether records and empty lists', () => {

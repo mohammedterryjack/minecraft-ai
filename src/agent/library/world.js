@@ -75,10 +75,19 @@ export function scanStandArea(bot, p) {
 // column, https://minecraft.wiki/w/Portal#Mechanics). A portal site whose nether landing is
 // within BAD_LANDING_R of a landing the bot already failed to survive is refused — "rebuild
 // the portal somewhere else, far enough away to land elsewhere in the Nether".
-export const BAD_LANDING_R = 48;
+// fix283: the radius lives in NETHER units, and the nether is 1/8 scale, so the excluded
+// area is a circle of BAD_LANDING_R * 8 OVERWORLD blocks. The real danger (scanStandArea
+// only sees ring r=3 / escape r=5, i.e. ~9 blocks around the landing, which itself sits
+// within ~4.5 blocks of the column centre) is local, so 48 (a ~384-block overworld exclusion
+// per bad landing) was ~5x too big: with 12 accumulated bad landings the zones overlapped
+// and covered the whole area, so no portal site ever qualified and the bot looped
+// "walk far away (>=400 blocks)" forever (it only moves ~100 blocks per relocate). 24 keeps
+// the same-pocket exclusion with margin (24 vs ~13.5 danger radius) while making the
+// exclusion zone ~192 overworld blocks — reachable by the existing relocate mechanism.
+export const BAD_LANDING_R = 24;
 export function portalColumnLanding(owPos) {
     // column centre ≈ x/8, z/8 (wiki search columns are 9 wide around x/8; the ±4.5 spread
-    // stays inside BAD_LANDING_R=48), floored toward -Infinity so negatives mirror cleanly.
+    // stays inside BAD_LANDING_R=24), floored toward -Infinity so negatives mirror cleanly.
     return { x: Math.floor(owPos.x / 8), z: Math.floor(owPos.z / 8) };
 }
 // fix279: canonical coordinate space for bad-landing records. The danger lives in the Nether, so
