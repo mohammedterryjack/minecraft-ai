@@ -265,3 +265,4 @@ Sim tests that cover the whole ladder: `node --test test/harness-*.test.js` (~5 
 - Steps: full `npm test` green (1959 pass / 0 fail); `launchctl kickstart -k gui/501/com.mo.icefox` → new pid 54788, clean boot (brain=harness, decision=llm), old pids 53199/53207 terminated (143). Server (com.mo.minecraftserver), server configs, op, and S4ku24_Moonglich untouched.
 - Live verify (~6 min post-boot): no crash loop; 0 obsidian goals in the last 200 lines (was 52); bot fell/died at (-33,14,-256), respawned, then progressed the tech tree (stone_pickaxe → stone_axe → iron_pickaxe) with 8 VERIFY TRUE / 0 FALSE in the recent window.
 - Status: fix279 deployed AND live-verified — the obsidian/relocate dead-zone loop is gone. No further action needed.
+2026-12-30: fix283 verified in live log — post-deploy bot entered the_nether 3x (128213/128470/130156), earlier loop gone. 1976/1976 tests. No new fallback added (failover fix107 only).
