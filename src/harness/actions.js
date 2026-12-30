@@ -266,6 +266,26 @@ export async function actCollect(bot, step, gd) {
 }
 
 export async function actCraft(bot, step) {
+    // fix282: if the inventory is full, make space before crafting — otherwise mineflayer drops the crafted result on
+    // the ground (putSelectedItemRange -> tossLeftover). The harness reports success (craftRecipe -> true) but the item
+    // never lands in the inventory (gained 0 -> NO_EFFECT) and the materials are wasted (no source for X; parked). The
+    // craftRecipe capacity plan (bot.__capacityPlan) is set by the voyager planner, not the harness, so it is empty in
+    // harness mode and never frees a slot. Same "make space" pattern as actCollect (fix260/fix264).
+    if (bot.inventory && bot.inventory.emptySlotCount && bot.inventory.emptySlotCount() === 0) {
+        let inv = null;
+        try { inv = world.getInventoryCounts(bot); } catch (e) { inv = null; }
+        if (inv) {
+            const items = junkBatch(inv, TOSS_TARGET_FREE);
+            if (items.length) await actTossJunk(bot, { items, item: items[0].item, count: items[0].count, target: 'junk' }).catch(() => {});
+            if (bot.inventory.emptySlotCount() === 0) {
+                const dep = depositCandidates(inv, bot.food, Object.keys(bot.registry.foodsByName || {}));
+                // fix270: skip the deposit attempt when no chest is in range (it would fail NO_TARGET).
+                let chest = null;
+                try { chest = world.getNearestBlock(bot, 'chest', 32); } catch (e) { chest = null; }
+                if (dep.length && chest) await actDepositChest(bot, { items: dep, target: 'chest' }).catch(() => {});
+            }
+        }
+    }
     const ok = await skills.craftRecipe(bot, step.item, step.crafts || 1);
     return { detail: `craftRecipe(${step.item}, ${step.crafts || 1}) -> ${ok}` };
 }
