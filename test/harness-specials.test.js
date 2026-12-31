@@ -94,3 +94,49 @@ test('fix228: a special lacking its inputs re-opens the consumed material as the
     st.inv.obsidian = 10;
     assert.equal(nextLadderGoal(st, () => false).special, 'build_nether_portal');
 });
+
+test('fix285: usePortal reports not-reached without waiting, and forgets a portal that is gone on arrival', async () => {
+    const { usePortal } = await import('../src/harness/specials.js');
+    const Vec3 = (await import('vec3')).default;
+    // cheat mode makes goToPosition a no-op (it only chats /tp), so the bot stays where we put it;
+    // getBlockStateId -> null makes scanNearby return nothing, so the target must come from memory.
+    const makeBot = (pos, blockAt) => ({
+        entity: { position: pos },
+        game: { dimension: 'overworld', minY: -64 },
+        world: { getBlockStateId: () => null },
+        registry: { blocksByStateId: {} },
+        modes: { isOn: () => true },
+        chat: () => {},
+        output: '',
+        food: 20,
+        blockAt: () => blockAt,
+        interrupt_code: null,
+    });
+
+    // (a) remembered portal 210 blocks away, unreachable in one walk: no dimension wait, and the
+    //     remembered location is NOT forgotten (it is still valid, just far).
+    {
+        const portal = { x: 210, y: 70, z: 0 };
+        const bot = makeBot(new Vec3(0, 70, 0), null);
+        const mem = { data: { portals: { overworld: portal } }, knownBlock: () => null, forgetBlockNear: () => {}, save: () => {} };
+        const t0 = Date.now();
+        const res = await usePortal(bot, mem);
+        const ms = Date.now() - t0;
+        assert.ok(res.detail.includes('not reached'), `expected not-reached, got: ${res.detail}`);
+        assert.ok(mem.data.portals.overworld, 'an un-reached but valid portal must not be forgotten');
+        assert.ok(ms < 5000, `should not wait ~20s for the dimension; took ${ms}ms`);
+    }
+
+    // (b) arrived next to the remembered portal but the block is gone: forget the portal so the ladder
+    //     rebuilds/relights instead of retrying the broken location.
+    {
+        const portal = { x: 210, y: 70, z: 0 };
+        const bot = makeBot(new Vec3(211, 70, 0), null);   // 1 block away; blockAt -> null (portal removed)
+        const forgotten = [];
+        const mem = { data: { portals: { overworld: portal } }, knownBlock: () => null, forgetBlockNear: (n) => forgotten.push(n), save: () => {} };
+        const res = await usePortal(bot, mem);
+        assert.ok(res.detail.includes('gone'), `expected forgotten, got: ${res.detail}`);
+        assert.ok(!mem.data.portals.overworld, 'the broken portal must be forgotten');
+        assert.equal(forgotten[0], 'nether_portal');
+    }
+});
