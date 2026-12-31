@@ -253,9 +253,17 @@ export async function usePortal(bot, mem, blockName = 'nether_portal') {
     if (!target && mem.knownBlock) { const q = mem.knownBlock(blockName, p, reach, from); if (q) target = new Vec3(q.x, q.y, q.z); }
     if (!target) return { detail: `no ${blockName} known in ${from}` };
     await skills.goToPosition(bot, target.x + 0.5, target.y, target.z + 0.5, 0);
-    // Arrived but no portal block here any more (broken): forget it, so the ladder rebuilds instead of retrying.
+    // fix285: if the walk did not end next to the target, the dimension change cannot happen here —
+    // report false instead of waiting ~20s for it (a remembered portal 210-280 blocks away was never
+    // reached in one action, so the bot parked, drifted off, and looped). The remembered location stays
+    // valid: it is not forgotten, only the futile wait is dropped.
+    if (bot.entity.position.distanceTo(target) >= 4) {
+        return { detail: `still ${Math.round(bot.entity.position.distanceTo(target))} blocks from ${blockName} at ${target} — not reached` };
+    }
+    // Arrived next to the target: check the block at the remembered location is actually the portal;
+    // if not, forget it so the ladder rebuilds/relights instead of retrying a broken location.
     const here = bot.blockAt(target);
-    if (dimOf(bot) === from && here && here.name !== blockName && bot.entity.position.distanceTo(target) < 4) {
+    if (dimOf(bot) === from && !(here && here.name === blockName)) {
         if (mem.data.portals) delete mem.data.portals[from];
         if (mem.forgetBlockNear) mem.forgetBlockNear(blockName, target, 6);
         return { detail: `${blockName} at ${target} is gone; forgotten` };

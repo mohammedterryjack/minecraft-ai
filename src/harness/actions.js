@@ -69,7 +69,12 @@ export async function actFind(bot, step, mem) {
         if (known) {
             await skills.goToGoal(bot, new pf.goals.GoalNear(known.x, known.y, known.z, 3));
             if (await seenAsync()) return { detail: `went to remembered ${step.target} at ${known.x},${known.y},${known.z}` };
-            mem.forgetBlockNear(step.target, known);   // verified empty visit -> depleted
+            // fix285: only forget a remembered location once actually reached and empty (depleted). An
+            // unreachable remembered target (bot still far away) must not be forgotten, or the bot would
+            // drop its only lead and stop exploring the right area.
+            if (Math.hypot(bot.entity.position.x - known.x, bot.entity.position.z - known.z) < 4) {
+                mem.forgetBlockNear(step.target, known);   // verified empty visit -> depleted
+            }
         }
         const oreY = dim === 'overworld' ? ORE_Y[step.target] : undefined;
         if (oreY !== undefined && bot.entity.position.y > oreY + 4) {
