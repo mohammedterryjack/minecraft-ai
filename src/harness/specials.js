@@ -253,11 +253,12 @@ export async function usePortal(bot, mem, blockName = 'nether_portal') {
     if (!target && mem.knownBlock) { const q = mem.knownBlock(blockName, p, reach, from); if (q) target = new Vec3(q.x, q.y, q.z); }
     if (!target) return { detail: `no ${blockName} known in ${from}` };
     await skills.goToPosition(bot, target.x + 0.5, target.y, target.z + 0.5, 0);
-    // fix285: if the walk did not end next to the target, the dimension change cannot happen here —
-    // report false instead of waiting ~20s for it (a remembered portal 210-280 blocks away was never
-    // reached in one action, so the bot parked, drifted off, and looped). The remembered location stays
-    // valid: it is not forgotten, only the futile wait is dropped.
-    if (bot.entity.position.distanceTo(target) >= 4) {
+    // fix285: if the walk did not end next to the target while the bot is still in the same dimension,
+    // the dimension change cannot happen here — report false instead of waiting ~20s for it (a remembered
+    // portal 210-280 blocks away was never reached in one action, so the bot parked, drifted off, and
+    // looped). If the dimension already changed, we are in the landing path below. The remembered
+    // location stays valid: it is not forgotten, only the futile wait is dropped.
+    if (dimOf(bot) === from && bot.entity.position.distanceTo(target) >= 4) {
         return { detail: `still ${Math.round(bot.entity.position.distanceTo(target))} blocks from ${blockName} at ${target} — not reached` };
     }
     // Arrived next to the target: check the block at the remembered location is actually the portal;
