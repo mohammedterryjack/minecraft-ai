@@ -5,6 +5,7 @@ import * as skills from '../agent/library/skills.js';
 import Vec3 from 'vec3';
 import { scanNearby } from './perception.js';
 import { scanStandArea, landingBadNear, normaliseLanding } from '../agent/library/world.js';
+import { NOT_REACHED_FORGET } from './memory.js';
 
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 const dimOf = (bot) => String(bot.game && bot.game.dimension || 'overworld').replace('minecraft:', '');
@@ -259,8 +260,17 @@ export async function usePortal(bot, mem, blockName = 'nether_portal') {
     // looped). If the dimension already changed, we are in the landing path below. The remembered
     // location stays valid: it is not forgotten, only the futile wait is dropped.
     if (dimOf(bot) === from && bot.entity.position.distanceTo(target) >= 4) {
+        const forgot = mem.notReached && mem.notReached(blockName, target);
+        if (forgot) {
+            if (mem.data.portals) delete mem.data.portals[from];
+            if (mem.save) mem.save();
+            return { detail: `${blockName} at ${target} not reached ${NOT_REACHED_FORGET}x; forgotten`, forgotten: true };
+        }
         return { detail: `still ${Math.round(bot.entity.position.distanceTo(target))} blocks from ${blockName} at ${target} — not reached` };
     }
+    // Arrived at the remembered location (or the dimension changed): the target is reachable again,
+    // so reset the not-reached count — a temporary blockage must not accumulate toward a forget.
+    if (mem.resetNotReached) mem.resetNotReached(blockName, target);
     // Arrived next to the target: check the block at the remembered location is actually the portal;
     // if not, forget it so the ladder rebuilds/relights instead of retrying a broken location.
     const here = bot.blockAt(target);

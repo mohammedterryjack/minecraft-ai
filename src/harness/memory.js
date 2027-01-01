@@ -13,6 +13,10 @@ const MAX_POS_PER_BLOCK = 20;
 // Evidence cap: a+b never exceeds this, so recent outcomes always move p and no loop can pin an edge at p~1
 // (live 22:35: thousands of no-progress TRUE finds made find:deepslate_coal_ore look certain).
 export const MAX_EVIDENCE = 40;
+// fix286: a remembered target that the bot cannot reach in one action is retried forever (live 09:00:
+// portal at (230,-23,322) never reached -> enter_nether parked -> ladder idle). After this many
+// consecutive not-reacheds the location is forgotten and the dependent special is unparked.
+export const NOT_REACHED_FORGET = 3;
 
 export function capEvidence(s) {
     const tot = s.a + s.b;
@@ -76,6 +80,25 @@ export class HarnessMemory {
     forgetBlockNear(name, pos, radius = 8) {
         const list = this.data.world[name]; if (!list || !pos) return;
         this.data.world[name] = list.filter(q => Math.abs(q.x - pos.x) + Math.abs(q.z - pos.z) > radius);
+    }
+    // fix286: per-remembered-location "not reached" counter. The caller (usePortal) reports each walk
+    // that ended far from the target; after NOT_REACHED_FORGET consecutive misses the location is
+    // forgotten (any block type) and true is returned so the caller can unpark the special that
+    // depended on it. resetNotReached clears the count when the location is actually reached.
+    notReached(name, pos) {
+        if (!pos) return false;
+        const key = `${name}@${Math.floor(pos.x)},${Math.floor(pos.y)},${Math.floor(pos.z)}`;
+        const c = this.data.notReached || (this.data.notReached = {});
+        const n = (c[key] || 0) + 1;
+        if (n < NOT_REACHED_FORGET) { c[key] = n; return false; }
+        delete c[key];
+        this.forgetBlockNear(name, pos, 8);
+        return true;
+    }
+    resetNotReached(name, pos) {
+        if (!pos) return;
+        const c = this.data.notReached || (this.data.notReached = {});
+        delete c[`${name}@${Math.floor(pos.x)},${Math.floor(pos.y)},${Math.floor(pos.z)}`];
     }
     knownBlock(name, from, maxDist = 256, dim = 'overworld') {
         const list = this.data.world[name]; if (!list || !list.length) return null;

@@ -800,7 +800,8 @@ export class Harness {
         console.log(`[harness] goal ${goal.key} (${why}); plan ${label}; doing ${label}`);
         this._status(goal, [label], label, null, why);
         const t0 = Date.now(); let detail = '', remedy = null;
-        const run = await this.agent.actions.runAction(`harness:${label}`, async () => { const r = await interruptible(bot, () => sp.fn(bot, this.mem)); detail = r && r.detail || ''; remedy = r && r.remedy || null; }, { timeout: sp.min });
+        let forgotten = false;
+        const run = await this.agent.actions.runAction(`harness:${label}`, async () => { const r = await interruptible(bot, () => sp.fn(bot, this.mem)); detail = r && r.detail || ''; remedy = r && r.remedy || null; forgotten = !!(r && r.forgotten); }, { timeout: sp.min });
         const secs = (Date.now() - t0) / 1000;
         if (!bot.entity) return;
         const after = await this.snapshot();
@@ -821,6 +822,10 @@ export class Harness {
             const progressing = specialInProgress(goal.special, detail, after);
             if (n >= 3 && !escaping && !progressing) { this.parked.set(goal.key, Date.now() + PARK_MS); this.goalFails.delete(goal.key); this.mem.addNote(`${goal.special}: 3 tries failed (${detail})`); console.log(`[harness] goal ${goal.key} parked 15 min`); }
             else if (n >= 3 && (escaping || progressing)) { this.goalFails.set(goal.key, 2); console.log(`[harness] ${goal.special} still in progress (${detail}); not parking`); }
+            // fix286: the remembered location was just forgotten (3x not reached): unpark this special
+            // and the portal builder so the ladder re-chooses a fresh plan instead of idling on parked
+            // specials.
+            if (forgotten) { this.parked.delete(goal.key); this.parked.delete('special:build_nether_portal'); this.goalFails.delete(goal.key); this.mem.addNote(`${goal.special}: remembered location forgotten after 3 not-reached; unparked`); console.log(`[harness] ${goal.special}: remembered location forgotten; unparked (ladder re-chooses)`); }
         } else this.goalFails.delete(goal.key);
         this._status(goal, [label], label, verdict, detail);
         this.mem.save();
