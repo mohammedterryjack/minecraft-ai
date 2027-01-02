@@ -84,6 +84,17 @@ const BAN_MS = 10 * 60 * 1000;
 // fix248 parks a goal after this many consecutive mode interrupts (hostile-dense escape valve).
 export const MODE_INTERRUPT_PARK = 4;
 
+// fix287: NO_GAIN_PARK is the ceiling for the NO-GAIN CHAIN — consecutive mode interrupts that
+// all produced zero net gain (gained 0). Self_preservation/self_defense stay enabled (never
+// disabled); the chain only says "this goal is not executable while its interruptions keep
+// stealing the whole step budget", which is exactly the fix248 hostile-dense evidence, so it
+// parks the GOAL (ladder picks another goal/area) rather than banning the label — a banned
+// label returns after 10 min and restarts the same chain. Unlike MODE_INTERRUPT_PARK this chain
+// is NOT cleared by a transient interrupt or an explore/relocate exemption (live 2 Jan: the
+// exempt+clear rule let obsidian:10 loop ~107 find attempts over ~11 h, every interrupt exempt or
+// counter-reset, so the 4x park could never fire).
+export const NO_GAIN_PARK = 5;
+
 // fix274: read the interrupt source recorded on the action result ({ kind, by }).
 export function interruptByLabel(run) {
     const src = run && run.interruptedBy;
@@ -94,14 +105,34 @@ export function interruptByLabel(run) {
 
 // Transient survival pauses (self_preservation / unstuck) are not evidence the step cannot
 // work and are not hostile-dense ground. They must not count toward the 4x park.
+// fix287: they DO feed the no-gain chain — as CHAIN BREAKERS only when the pause actually
+// achieved something (gained > 0: healed, reached safe ground and resumed); a 0-gain cut is
+// pure stolen budget, not a rescue.
 export function isTransientModeInterrupt(run) {
     return /^mode:(self_preservation|unstuck)$/.test(interruptByLabel(run));
+}
+
+// fix287: the per-step no-gain chain members. Every cut of a RUNNING step by a survival mode
+// with no gain is stolen budget and feeds the chain (fix274's exempt labels included). A "mode
+// took over while deciding" skip never reaches here — step() returns before verify (the step
+// never ran), so it can neither feed nor clear the chain.
+export function isStolenBudgetInterrupt(run) {
+    const by = interruptByLabel(run);
+    return !!by && /^mode:(self_preservation|self_defense|unstuck)$/.test(by);
 }
 
 // Relocate/explore is how the bot leaves a bad area; parking it after mode interrupts
 // traps the bot (live 25 Dec: explore parked 15 min, then immediately re-picked).
 export function isExploreRelocate(goal, step) {
     return !!(goal && goal.key === 'explore') || !!(step && step.action === 'relocate');
+}
+
+// fix287: the per-step no-gain key. Relocate is the escape route, not a stall target:
+// relocates that keep getting interrupted with 0 gain mean the bot never leaves the bad area,
+// so the goal that CHOSE the relocate is the thing that must change.
+export function noGainKey(goal, step) {
+    const base = goal ? goal.key : 'none';
+    return (goal && goal.key === 'explore') || (step && step.action === 'relocate') ? `${base}|explore` : `${base}|${step ? step.action : 'none'}`;
 }
 
 // fix257: a special that fails may name a remedy (e.g. "walk far away (>=400 blocks)"); the harness runs it on the
@@ -161,6 +192,7 @@ export class Harness {
         this.bans = new Map();     // "kind:target" -> until
         this.consecutive = new Map(); // stepKey -> consecutive FALSE count
         this.interrupts = new Map();  // fix248: stepKey -> consecutive mode-interrupt UNKNOWNs (hostile-dense area, not a dead end)
+        this.noGain = new Map();     // fix287: noGainKey -> consecutive 0-gain mode interrupts (the no-gain chain)
         this.goalFails = new Map();
         this.progressWindow = [];  // fix252: rolling window of verified steps {goal, label, moved, gained} (STALL check in step())
         this.startedAt = Date.now();
@@ -725,26 +757,49 @@ export class Harness {
                 // fix248: an UNKNOWN cut off by a survival mode is NOT a verified dead end. Hostile-dense ground
                 // (nether fortress/basalt: ghasts, magma cubes) re-arms self_defense constantly, so counting these
                 // froze the goal chain after 2-3 interrupts (live 7 Dec: find/hunt blaze ~145/190 attempts
-                // INTERRUPTED, 0 blaze rods in ~74 h; the p-stat and the LLM state were polluted too). A step
-                // interrupted 4x in a row IS hostile-dense ground: park the goal 15 min so the bot moves on.
+                // INTERRUPTED, 0 blaze rods in ~74 h; the p-stat and the LLM state were polluted too).
                 //
-                // fix274: mode:self_preservation / unstuck pauses are transient (burn, drown, unstuck) — they
-                // are not hostile-dense evidence and must not park explore/relocate. Relocate is the escape
-                // from a bad area; parking it after 4 self_preservation cuts trapped icefox (live 25 Dec).
+                // fix274 exempted transient (self_preservation/unstuck) + explore/relocate interrupts and cleared
+                // both counters; fix287 removes the CLEAN-SLATE exemption (live 2 Jan: obsidian:10 looped ~11 h —
+                // SP cuts cleared the counter, SD/explore cuts added 1, chain never reached 4). Self_preservation
+                // and self_defense stay fully enabled: the chain only parks the GOAL after NO_GAIN_PARK
+                // consecutive 0-gain cuts, so the ladder moves the bot to another goal/area instead of
+                // re-offering an action that can never finish while the mode re-fires every few seconds.
                 this.consecutive.delete(sk);
-                if (isTransientModeInterrupt(run) || isExploreRelocate(goal, step)) {
-                    this.interrupts.delete(sk);
-                    console.log(`[harness] ${label} interrupted by ${interruptByLabel(run) || 'mode'} (transient/explore — not counted toward park)`);
-                    this._status(goal, plan, label, `${v.verdict} ${v.failure}`, detail);
-                    this.mem.save();
-                    return;
+                const stolen = isStolenBudgetInterrupt(run);
+                const nk = noGainKey(goal, step);
+                if (stolen && v.gained === 0) {
+                    const n = (this.noGain.get(nk) || 0) + 1;
+                    if (n >= NO_GAIN_PARK) {
+                        this.noGain.delete(nk);
+                        this.interrupts.delete(sk);
+                        if (isExploreRelocate(goal, step)) {
+                            // Relocate/explore IS the escape route; parking it would trap the bot (25 Dec lesson).
+                            // Hide this label for PARK_MS (buildOptions skips stallBlock labels) and rotate the
+                            // persistent relocate heading so the next explore picks a DIFFERENT line, not the same
+                            // blocked one the modes kept cutting.
+                            this.stallBlock = { label, reason: `${NO_GAIN_PARK}x interrupted with no progress (hostile-dense ground)`, until: Date.now() + PARK_MS };
+                            if (step.action === 'relocate' && this.mem.data.relocateHeading != null) {
+                                this.mem.data.relocateHeading = (this.mem.data.relocateHeading + Math.PI / 2) % (Math.PI * 2);
+                            }
+                            this.mem.addNote(`${goal.key}: ${NO_GAIN_PARK}x interrupted by modes with no progress; ${label} hidden for 15 min, new heading chosen`);
+                            console.log(`[harness] ${label} interrupted ${n}x by modes with no progress (hostile-dense ground — ${label} hidden 15 min, heading rotated)`);
+                        } else {
+                            this.parked.set(goal.key, Date.now() + PARK_MS);
+                            this.mem.addNote(`${goal.key}: ${NO_GAIN_PARK}x interrupted by modes with no progress; goal parked 15 min (hostile-dense ground — leave the area)`);
+                            console.log(`[harness] goal ${goal.key} interrupted ${n}x by modes with no progress; parked 15 min (hostile-dense ground — leave the area)`);
+                        }
+                    } else this.noGain.set(nk, n);
+                } else {
+                    // A cut that gained something (healed, reached safety) paid for itself — not stolen budget.
+                    this.noGain.delete(nk);
+                    const k = (this.interrupts.get(sk) || 0) + 1;
+                    if (k >= MODE_INTERRUPT_PARK) {
+                        this.interrupts.delete(sk);
+                        this.parked.set(goal.key, Date.now() + PARK_MS);
+                        console.log(`[harness] ${label} interrupted ${k}x by modes; goal ${goal.key} parked 15 min (hostile-dense ground — leave the area)`);
+                    } else this.interrupts.set(sk, k);
                 }
-                const k = (this.interrupts.get(sk) || 0) + 1;
-                if (k >= MODE_INTERRUPT_PARK) {
-                    this.interrupts.delete(sk);
-                    this.parked.set(goal.key, Date.now() + PARK_MS);
-                    console.log(`[harness] ${label} interrupted ${k}x by modes; goal ${goal.key} parked 15 min (hostile-dense ground — leave the area)`);
-                } else this.interrupts.set(sk, k);
                 this._status(goal, plan, label, `${v.verdict} ${v.failure}`, detail);
                 this.mem.save();
                 return;
