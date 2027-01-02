@@ -450,6 +450,13 @@ export class Harness {
             if (state.health <= 8) {
                 const animal = FOOD_ANIMALS.find(a => state.entityNear(a) && !this._banned('kill', a));
                 if (animal) return { step: { action: 'kill', entity: animal, item: FOOD_OF[animal], count: 1 }, why: `health ${state.health}, no food: ${animal} in sight` };
+                // fix288: deep underground a food search (find carrots on a cave floor, hunt an
+                // animal down a cave) keeps the bot in the lethal band that just killed it — no
+                // regen at 4 HP, saturation 0. Climbing toward daylight (actSurface) ends the
+                // trapped-in-a-cave loop: surface has food, mobs are visible far away, and the
+                // health-regen rule (food >= 18) can be met there. Only runs while underground.
+                const pos = bot.entity.position;
+                if (pos.y < 62 && state.dim === 'overworld') return { step: { action: 'surface', target: 'air' }, why: `health ${state.health}, deep underground: climb to the surface before the food search` };
                 const g = this._foodGoal(state);
                 if (g) return { goal: g, why: `health ${state.health}, food ${state.food}/20, no food held: get food to regenerate` };
             }

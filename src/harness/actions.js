@@ -77,7 +77,10 @@ export async function actFind(bot, step, mem) {
             }
         }
         const oreY = dim === 'overworld' ? ORE_Y[step.target] : undefined;
-        if (oreY !== undefined && bot.entity.position.y > oreY + 4) {
+        // fix288: digging down blind at critical health is a death sentence — under sea level the
+        // first shaft below the bot is often a lava lake or a flooded cave and a 4-HP bot has no
+        // regeneration margin. The lateral fan-out below still runs; only the descent is skipped.
+        if (oreY !== undefined && bot.entity.position.y > oreY + 4 && bot.health > 8) {
             for (let i = 0; i < 6 && !(await seenAsync()) && bot.entity.position.y > oreY; i++) {
                 const ok = await skills.digDown(bot, 8);
                 if (bot.interrupt_code) break;
@@ -607,16 +610,25 @@ export function headUnderWater(bot) {
         || !!(head.getProperties && head.getProperties().waterlogged)));
 }
 export function nearestDryCell(bot, r = 12) {
+    // fix288 (live Dec 24-26: ~40 drown/burn/fall deaths, e.g. the escape that drowned again at
+    // (57,-57,237)): a dry cell LOWER than the bot is often another drown or lava pocket, and a
+    // trapped bot escaped laterally into one and then died inside it. Height-biased pick: while
+    // the bot is below sea level a candidate at/above sea level beats every sub-sea candidate,
+    // and each block lower than the bot's own floor costs extra, so a lateral escape can never
+    // silently be a descent into deeper, lethal terrain.
     const p = bot.entity.position.floored();
-    let best = null, bd = Infinity;
-    for (let dx = -r; dx <= r; dx++) for (let dz = -r; dz <= r; dz++) for (let dy = -3; dy <= 4; dy++) {
+    const belowSea = p.y < 62;
+    let best = null, bs = Infinity;
+    for (let dx = -r; dx <= r; dx++) for (let dz = -r; dz <= r; dz++) for (let dy = -3; dy <= 8; dy++) {
         const c = p.offset(dx, dy, dz);
         const below = bot.blockAt(c.offset(0, -1, 0)), feet = bot.blockAt(c), head = bot.blockAt(c.offset(0, 1, 0));
         if (!below || !feet || !head) continue;
         if (below.boundingBox !== 'block' || /water|lava|magma/.test(below.name)) continue;
         if (feet.boundingBox !== 'empty' || head.boundingBox !== 'empty' || /water|lava/.test(feet.name + head.name)) continue;
-        const d = dx * dx + dz * dz + dy * dy;
-        if (d < bd) { bd = d; best = c; }
+        const down = Math.max(0, -dy) * 1000;                   // any descent is a last resort (see note above)
+        const toSurface = belowSea && p.y + dy >= 62 ? -4000 : 0; // climbing to sea level always wins
+        const s = dx * dx + dz * dz + down + toSurface;
+        if (s < bs) { bs = s; best = c; }
     }
     return best;
 }
